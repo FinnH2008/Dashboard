@@ -32,7 +32,12 @@ const {
   recordStorageHistory,
   mountHostDevice,
   unmountHostPath,
-  formatHostDevice
+  formatHostDevice,
+  inspectDriveDetailed,
+  triggerSmartSelfTest,
+  startDriveBenchmark,
+  getDriveBenchmarkStatus,
+  loadDriveBenchmarkHistory
 } = require('./collectors/storage');
 const { collectMediaStats } = require('./collectors/media');
 const {
@@ -1071,6 +1076,36 @@ const server = http.createServer(async (req, res) => {
       const resFmt = await formatHostDevice(body.devPath, body.fsType, body.label);
       logAuditEvent(req, 'storage.format', `Laufwerk ${body.devPath} als ${body.fsType || 'ext4'} formatiert.`, 'warn');
       return sendJson(res, 200, resFmt);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/storage/inspect') {
+      const target = url.searchParams.get('target') || '/';
+      const cfg = loadConfig();
+      return sendJson(res, 200, await inspectDriveDetailed(target, cfg.diskLabels));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/storage/selftest') {
+      const body = await readJsonBody(req);
+      const result = await triggerSmartSelfTest(body.device, body.type || 'short');
+      logAuditEvent(req, 'storage.selftest', result.message, 'info');
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/storage/benchmark') {
+      const body = await readJsonBody(req);
+      const cfg = loadConfig();
+      const status = await startDriveBenchmark(body.target || '/', body.sizeMb || 128, cfg.diskLabels);
+      logAuditEvent(req, 'storage.benchmark', `Festplatten-Benchmark (${status.sizeMb} MB) auf "${status.label}" gestartet.`, 'info');
+      return sendJson(res, 200, status);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/storage/benchmark/status') {
+      return sendJson(res, 200, getDriveBenchmarkStatus());
+    }
+
+    if (req.method === 'GET' && pathname === '/api/storage/benchmark/history') {
+      const limit = Number(url.searchParams.get('limit')) || 30;
+      return sendJson(res, 200, { benchmarks: loadDriveBenchmarkHistory(limit) });
     }
 
     if (req.method === 'GET' && pathname === '/api/smb/status') {

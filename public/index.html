@@ -13,7 +13,7 @@
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=10" />
+  <link rel="stylesheet" href="/styles.css?v=11" />
 </head>
 <body>
   <!-- Optional Auth Gate Overlay -->
@@ -560,17 +560,24 @@
         <div class="section-header">
           <div>
             <h2>Festplatten &amp; Blockgeräte</h2>
-            <p class="section-subtitle" id="storage-subtitle">Kapazitäten, SMART-Gesundheit, Temperaturen, I/O-Durchsatz sowie Ein-/Aushängen neuer Laufwerke</p>
+            <p class="section-subtitle" id="storage-subtitle">Kapazitäten, SMART-Gesundheit, Temperaturen, I/O-Durchsatz sowie Drive-Tester &amp; Benchmark</p>
           </div>
           <div class="section-actions">
             <span class="io-pill mono" id="storage-last-updated">Stand: —</span>
             <span class="io-pill mono" id="storage-total-badge">0 / 0 TB</span>
+            <button type="button" class="btn-secondary btn-sm" id="btn-open-drive-tester">Drive-Tester &amp; Benchmark</button>
             <button class="btn-secondary btn-sm" data-goto="smb">Freigaben (SMB)</button>
             <button class="btn-primary btn-sm" data-goto="analyzer">Speicher-Analyse</button>
           </div>
         </div>
 
-        <div class="storage-summary-bar card" id="storage-pool-bar-card">
+        <div class="view-subtabs" role="tablist" data-subtab-bar="storage">
+          <button type="button" class="view-subtab active" data-subtab-group="storage" data-subtab-target="overview">Laufwerke &amp; Pool</button>
+          <button type="button" class="view-subtab" data-subtab-group="storage" data-subtab-target="tester">Drive-Tester &amp; Benchmark</button>
+          <button type="button" class="view-subtab" data-subtab-group="storage" data-subtab-target="history">Belegungs-Verlauf</button>
+        </div>
+
+        <div class="storage-summary-bar card subtab-panel active" data-subtab-group="storage" data-subtab-panel="overview" id="storage-pool-bar-card">
           <div class="pool-bar-header">
             <span class="pool-title">Gesamter Speicher-Pool nach Laufwerk</span>
             <span class="mono" id="storage-pool-pct-label">0% belegt</span>
@@ -585,9 +592,192 @@
           <div style="font-size:12px;color:var(--text-secondary);margin-top:4px;">Tipp: In deiner <code>docker-compose.yml</code> / Portainer-Stack unter <code>volumes:</code> den Eintrag <code>- /mnt:/mnt:rslave</code> ergänzen und Stack neu deployen.</div>
         </div>
 
-        <div class="disks-grid detailed" id="storage-disks-grid"></div>
+        <div class="disks-grid detailed subtab-panel active" data-subtab-group="storage" data-subtab-panel="overview" id="storage-disks-grid"></div>
 
-        <article class="card panel-card" id="storage-history-card">
+        <!-- ==================== SUB-TAB: DRIVE TESTER & BENCHMARK SUITE ==================== -->
+        <article class="card panel-card subtab-panel" data-subtab-group="storage" data-subtab-panel="tester" id="drive-tester-card">
+          <div class="panel-header">
+            <div>
+              <h2>Drive-Tester, SMART-Tiefenanalyse &amp; 4-Phasen-I/O-Benchmark</h2>
+              <p class="panel-subtitle" id="drive-tester-subtitle">Hardware-Parameter, SMART-Attribute, Latenzen (p50/p95/p99), IOPS &amp; echter Durchsatz</p>
+            </div>
+            <div class="drive-tester-controls">
+              <select id="drive-tester-select" class="input-sm mono" aria-label="Laufwerk wählen"></select>
+              <select id="drive-bench-size" class="input-sm mono" aria-label="Benchmark-Größe">
+                <option value="32">Schnell (32 MB)</option>
+                <option value="64" selected>Standard (64 MB)</option>
+                <option value="128">Intensiv (128 MB)</option>
+                <option value="256">Maximal (256 MB)</option>
+              </select>
+              <button type="button" class="btn-secondary btn-sm" id="btn-drive-inspect">SMART &amp; Diagnose</button>
+              <button type="button" class="btn-primary btn-sm" id="btn-drive-bench-run">Benchmark starten</button>
+            </div>
+          </div>
+
+          <div class="inline-progress-wrap hidden" id="drive-tester-progress-wrap">
+            <div class="inline-progress-meta">
+              <span id="drive-tester-progress-label">Initialisiere Drive-Tester…</span>
+              <span class="mono" id="drive-tester-progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill fill-blue" id="drive-tester-progress-fill" style="width:0%"></div>
+            </div>
+          </div>
+
+          <!-- Top Hardware & Health Overview -->
+          <div class="drive-tester-hero">
+            <div class="drive-score-ring-box">
+              <svg class="health-ring-svg" viewBox="0 0 88 88" aria-hidden="true">
+                <circle class="health-ring-bg" cx="44" cy="44" r="36"></circle>
+                <circle class="health-ring-progress" id="drive-health-ring" cx="44" cy="44" r="36"></circle>
+              </svg>
+              <div class="health-ring-center">
+                <span class="health-ring-value mono" id="drive-health-score-val">—</span>
+                <span class="health-ring-unit">Health</span>
+              </div>
+            </div>
+
+            <div class="drive-hw-specs" id="drive-hw-specs">
+              <div class="drive-spec-item"><span class="drive-spec-k">Modell / Typ</span><strong class="drive-spec-v mono" id="dt-spec-model">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">Gerät / Dateisystem</span><strong class="drive-spec-v mono" id="dt-spec-dev">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">Seriennr. / Firmware</span><strong class="drive-spec-v mono" id="dt-spec-serial">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">Blockgröße (Phys / Log)</span><strong class="drive-spec-v mono" id="dt-spec-block">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">I/O-Scheduler / TRIM</span><strong class="drive-spec-v mono" id="dt-spec-queue">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">Laufzeit / Zyklen / Temp</span><strong class="drive-spec-v mono" id="dt-spec-life">—</strong></div>
+            </div>
+
+            <div class="drive-selftest-actions">
+              <div class="muted-text" style="font-size:11.5px;font-weight:600;">SMART Hardware-Selbsttest</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-secondary btn-xs" id="btn-smart-selftest-short">Kurztest (~2 Min)</button>
+                <button type="button" class="btn-secondary btn-xs" id="btn-smart-selftest-long">Langtest</button>
+              </div>
+              <div class="mono muted-text" id="drive-selftest-msg" style="font-size:11px;">Bereit für Diagnose</div>
+            </div>
+          </div>
+
+          <!-- 4-Phase Benchmark Results Grid -->
+          <div class="drive-bench-results-box" id="drive-bench-results-box">
+            <div class="drive-bench-header-row">
+              <div>
+                <h3 style="margin:0;font-size:14.5px;">Benchmark-Ergebnisse im Detail</h3>
+                <p class="panel-subtitle" id="drive-bench-summary-text">Starte oben einen Benchmark oder wähle einen gespeicherten Lauf aus</p>
+              </div>
+              <div class="drive-grade-badge-wrap">
+                <span class="tag mono" id="drive-bench-tier-badge">Kein Lauf</span>
+                <span class="drive-grade-pill mono" id="drive-bench-grade-pill">—</span>
+              </div>
+            </div>
+
+            <div class="drive-bench-kpi-grid">
+              <div class="drive-bench-kpi">
+                <div class="drive-bench-kpi-top">
+                  <span class="drive-bench-kpi-title">1. Seq. Schreiben (1 MiB)</span>
+                  <span class="tag mono" id="db-seq-write-iops">— IOPS</span>
+                </div>
+                <div class="drive-bench-kpi-val mono" id="db-seq-write-mbs">— MB/s</div>
+                <div class="progress-track"><div class="progress-fill fill-blue" id="db-seq-write-bar" style="width:0%"></div></div>
+                <div class="drive-bench-lat-row mono" id="db-seq-write-lat">Avg: — · p50: — · p95: — · p99: — · Max: —</div>
+              </div>
+
+              <div class="drive-bench-kpi">
+                <div class="drive-bench-kpi-top">
+                  <span class="drive-bench-kpi-title">2. Seq. Lesen (1 MiB)</span>
+                  <span class="tag mono" id="db-seq-read-iops">— IOPS</span>
+                </div>
+                <div class="drive-bench-kpi-val mono" id="db-seq-read-mbs">— MB/s</div>
+                <div class="progress-track"><div class="progress-fill fill-emerald" id="db-seq-read-bar" style="width:0%"></div></div>
+                <div class="drive-bench-lat-row mono" id="db-seq-read-lat">Avg: — · p50: — · p95: — · p99: — · Max: —</div>
+              </div>
+
+              <div class="drive-bench-kpi">
+                <div class="drive-bench-kpi-top">
+                  <span class="drive-bench-kpi-title">3. Random 4K Lesen</span>
+                  <span class="tag mono" id="db-rand-read-mbs">— MB/s</span>
+                </div>
+                <div class="drive-bench-kpi-val mono" id="db-rand-read-iops">— IOPS</div>
+                <div class="progress-track"><div class="progress-fill fill-amber" id="db-rand-read-bar" style="width:0%"></div></div>
+                <div class="drive-bench-lat-row mono" id="db-rand-read-lat">Avg: — · p50: — · p95: — · p99: — · Max: —</div>
+              </div>
+
+              <div class="drive-bench-kpi">
+                <div class="drive-bench-kpi-top">
+                  <span class="drive-bench-kpi-title">4. Random 4K Schreiben</span>
+                  <span class="tag mono" id="db-rand-write-mbs">— MB/s</span>
+                </div>
+                <div class="drive-bench-kpi-val mono" id="db-rand-write-iops">— IOPS</div>
+                <div class="progress-track"><div class="progress-fill fill-blue" id="db-rand-write-bar" style="width:0%"></div></div>
+                <div class="drive-bench-lat-row mono" id="db-rand-write-lat">Avg: — · p50: — · p95: — · p99: — · Max: —</div>
+              </div>
+            </div>
+
+            <!-- Throughput Curve & 4K Latency Distribution -->
+            <div class="drive-bench-charts-grid">
+              <div class="drive-chart-box">
+                <div class="drive-chart-title">Sequenzielle Durchsatz-Kurve (Lesen vs. Schreiben über Blockverlauf)</div>
+                <div class="drive-curve-bars" id="drive-seq-curve-bars">
+                  <span class="muted-text" style="font-size:12px;">Noch keine Messkurve vorhanden.</span>
+                </div>
+              </div>
+              <div class="drive-chart-box">
+                <div class="drive-chart-title">4K-Zugriffszeit-Verteilung (Latenz-Histogramm Lesen &amp; Schreiben)</div>
+                <div class="drive-lat-histogram" id="drive-lat-histogram">
+                  <span class="muted-text" style="font-size:12px;">Noch keine Latenz-Verteilung vorhanden.</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Detailed SMART Attributes & NVMe Health Log -->
+          <div class="drive-smart-details-grid">
+            <div class="drive-smart-table-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+                <strong style="font-size:13.5px;">Detaillierte SMART-Attribute / NVMe-Telemetrie</strong>
+                <span class="tag mono" id="drive-smart-status-badge">Prüfe…</span>
+              </div>
+              <div class="table-wrap" style="max-height:310px;overflow:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="num">ID</th>
+                      <th>Attribut / Metrik</th>
+                      <th class="num">Aktuell</th>
+                      <th class="num hide-sm">Worst</th>
+                      <th class="num hide-sm">Schwelle</th>
+                      <th>Rohwert (Raw)</th>
+                      <th>Zustand</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drive-smart-attrs-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="drive-bench-history-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <strong style="font-size:13.5px;">Gespeicherte Benchmark-Historie</strong>
+                <span class="muted-text mono" style="font-size:11px;" id="drive-bench-history-count">0 Läufe</span>
+              </div>
+              <div class="table-wrap" style="max-height:310px;overflow:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Zeitpunkt</th>
+                      <th>Laufwerk</th>
+                      <th class="num">Seq. R/W</th>
+                      <th class="num">4K IOPS R/W</th>
+                      <th class="num">4K p95</th>
+                      <th>Score</th>
+                    </tr>
+                  </thead>
+                  <tbody id="drive-bench-history-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card panel-card subtab-panel" data-subtab-group="storage" data-subtab-panel="history" id="storage-history-card">
           <div class="panel-header">
             <div>
               <h2>Belegungs-Verlauf pro Festplatte (mit Timestamp)</h2>
@@ -609,7 +799,7 @@
           </div>
         </article>
 
-        <section class="section-block" id="unmounted-section">
+        <section class="section-block subtab-panel active" data-subtab-group="storage" data-subtab-panel="overview" id="unmounted-section">
           <div class="section-header">
             <div>
               <h2>Nicht gemountete Blockgeräte</h2>
@@ -2351,7 +2541,7 @@
     </button>
   </nav>
 
-  <script src="/qr.js?v=10"></script>
-  <script src="/app.js?v=10"></script>
+  <script src="/qr.js?v=11"></script>
+  <script src="/app.js?v=11"></script>
 </body>
 </html>

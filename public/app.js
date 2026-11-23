@@ -572,6 +572,7 @@
       refreshSharesBadge();
     } else if (viewName === 'storage') {
       loadStorageHistory();
+      ensureDriveTesterReady();
     } else if (viewName === 'smb') {
       loadSmbStatus();
     } else if (viewName === 'host') {
@@ -1489,14 +1490,18 @@
                 <span class="disk-stat-v">${escapeHtml(pohDisplay)}</span>
               </div>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <span class="mono" style="font-size:10.5px;color:var(--text-muted);">Stand: ${escapeHtml(standTime)}${smartTime ? ` · SMART: ${escapeHtml(smartTime)}` : ''}</span>
-              ${unmountBtn}
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn-secondary btn-xs" data-test-drive="${escapeHtml(disk.mountpoint)}">Test &amp; Benchmark</button>
+                ${unmountBtn}
+              </div>
             </div>
           </article>
         `;
       })
       .join('');
+    populateDriveTesterSelect(storage.disks);
   }
 
   function renderUnmountedDisks(storage) {
@@ -7105,6 +7110,510 @@
     }
   }
 
+  // ==================== DRIVE TESTER: SMART DEEP ANALYSIS & 4-PHASE BENCHMARK ====================
+  let driveBenchPollTimer = null;
+
+  function populateDriveTesterSelect(disks) {
+    const sel = document.getElementById('drive-tester-select');
+    if (!sel || !Array.isArray(disks) || disks.length === 0) return;
+    const prev = sel.value || state.activeDriveTesterTarget || disks[0].mountpoint;
+    const sig = disks.map((d) => `${d.mountpoint}:${d.label}`).join('|');
+    if (sel.dataset.sig === sig) return;
+    sel.dataset.sig = sig;
+    sel.innerHTML = disks
+      .map(
+        (d) =>
+          `<option value="${escapeHtml(d.mountpoint)}">${escapeHtml(d.label)} (${escapeHtml(d.mountpoint)} · ${escapeHtml(d.diskType)})</option>`
+      )
+      .join('');
+    if (disks.some((d) => d.mountpoint === prev)) {
+      sel.value = prev;
+    }
+    state.activeDriveTesterTarget = sel.value;
+  }
+
+  function ensureDriveTesterReady(preferredTarget = null) {
+    const disks = state.snapshot?.storage?.disks || [];
+    populateDriveTesterSelect(disks);
+    const sel = document.getElementById('drive-tester-select');
+    if (preferredTarget && sel && disks.some((d) => d.mountpoint === preferredTarget)) {
+      sel.value = preferredTarget;
+    }
+    const target = preferredTarget || sel?.value || disks[0]?.mountpoint || '/';
+    state.activeDriveTesterTarget = target;
+    loadDriveInspection(target, false);
+    loadDriveBenchmarkHistoryAndState();
+  }
+
+  async function loadDriveInspection(targetMount = null, showBar = true) {
+    const sel = document.getElementById('drive-tester-select');
+    const target = targetMount || sel?.value || state.activeDriveTesterTarget || '/';
+    state.activeDriveTesterTarget = target;
+    if (showBar) {
+      startGlobalProgress();
+      setInlineProgress('drive-tester-progress', { active: true, label: `Lese Hardware-, Queue- & SMART-Telemetrie für ${target}…` });
+    }
+    try {
+      const res = await fetch(`/api/storage/inspect?target=${encodeURIComponent(target)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'SMART-Diagnose fehlgeschlagen');
+      state.driveInspectData = data;
+      renderDriveInspection(data);
+    } catch (err) {
+      const sub = document.getElementById('drive-tester-subtitle');
+      if (sub) sub.textContent = `Fehler bei Diagnose: ${err.message}`;
+    } finally {
+      if (showBar) {
+        setInlineProgress('drive-tester-progress', { active: false });
+        endGlobalProgress();
+      }
+    }
+  }
+
+  function renderDriveInspection(data) {
+    if (!data) return;
+    const hw = data.hardware || {};
+    const smart = data.smart || {};
+    const disk = data.disk || {};
+    const q = hw.queue || {};
+
+    const score = Number.isFinite(smart.healthScore) ? smart.healthScore : 100;
+    const ring = document.getElementById('drive-health-ring');
+    if (ring) {
+      const circ = 226.2;
+      ring.style.strokeDashoffset = String((circ * (1 - score / 100)).toFixed(2));
+      ring.style.stroke = score >= 85 ? 'var(--status-ok, #30d158)' : score >= 60 ? 'var(--status-warn, #ff9f0a)' : 'var(--status-crit, #ff453a)';
+    }
+    const scoreValEl = document.getElementById('drive-health-score-val');
+    if (scoreValEl) scoreValEl.textContent = `${score}%`;
+
+    const setSpec = (id, val) => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.textContent = val;
+        el.title = val;
+      }
+    };
+
+    const rpmStr = hw.rotationRate > 0 ? `${hw.rotationRate} RPM` : 'SSD / Flash';
+    setSpec('dt-spec-model', `${hw.model || disk.diskType || 'Datenträger'} (${rpmStr})`);
+    setSpec('dt-spec-dev', `${hw.device || disk.device} · ${disk.fsType || 'ext4'} (${disk.mountpoint || '/'})`);
+    setSpec('dt-spec-serial', `${hw.serialNumber || 'k. A.'} · FW: ${hw.firmwareVersion || 'k. A.'}`);
+    setSpec('dt-spec-block', `${q.physicalBlockSize || 4096} B phys / ${q.logicalBlockSize || 512} B log · ReadAhead ${q.readAheadKb ?? '—'} KB`);
+    setSpec('dt-spec-queue', `Scheduler: ${q.scheduler || 'default'} · TRIM: ${hw.trimSupported ? 'Aktiv' : 'Nein'}`);
+    const poh = hw.powerOnHours !== null && hw.powerOnHours !== undefined ? `${formatNumber(hw.powerOnHours)} Std.` : '—';
+    const cyc = hw.powerCycles !== null && hw.powerCycles !== undefined ? `${hw.powerCycles} Zyklen` : '—';
+    const tmp = hw.temperatureCelsius !== null && hw.temperatureCelsius !== undefined ? `${hw.temperatureCelsius} °C` : '—';
+    setSpec('dt-spec-life', `${poh} · ${cyc} · ${tmp}`);
+
+    const smartBadge = document.getElementById('drive-smart-status-badge');
+    if (smartBadge) {
+      if (smart.passed === false) {
+        smartBadge.textContent = 'SMART Kritisch';
+        smartBadge.className = 'tag tag-crit mono';
+      } else if (smart.available) {
+        smartBadge.textContent = `SMART Gesund (${score}%)`;
+        smartBadge.className = 'tag tag-ok mono';
+      } else {
+        smartBadge.textContent = `Kernel-Diagnose (${score}%)`;
+        smartBadge.className = 'tag mono';
+      }
+    }
+
+    const attrsBody = document.getElementById('drive-smart-attrs-tbody');
+    if (attrsBody) {
+      const attrs = Array.isArray(smart.attributes) ? smart.attributes : [];
+      const nvme = smart.nvmeHealth;
+      if (attrs.length > 0) {
+        attrsBody.innerHTML = attrs
+          .map((a) => {
+            const cls = a.status === 'crit' ? 'tag-crit' : a.status === 'warn' ? 'tag-warn' : 'tag-ok';
+            const lbl = a.status === 'crit' ? 'Kritisch' : a.status === 'warn' ? 'Warnung' : 'OK';
+            return `
+              <tr>
+                <td class="num mono">${escapeHtml(String(a.id))}</td>
+                <td class="mono" style="font-size:12px;"><strong>${escapeHtml(a.name)}</strong></td>
+                <td class="num mono">${escapeHtml(String(a.value ?? '—'))}</td>
+                <td class="num mono hide-sm">${escapeHtml(String(a.worst ?? '—'))}</td>
+                <td class="num mono hide-sm">${escapeHtml(String(a.thresh ?? '—'))}</td>
+                <td class="mono" style="font-size:11.5px;">${escapeHtml(a.rawString)}</td>
+                <td><span class="tag ${cls}">${lbl}</span></td>
+              </tr>
+            `;
+          })
+          .join('');
+      } else if (nvme) {
+        const nvmeRows = [
+          { id: 'NVMe-1', name: 'Temperature', val: `${nvme.temperatureCelsius ?? '—'} °C`, raw: `${nvme.temperatureCelsius ?? '—'} °C`, ok: (nvme.temperatureCelsius || 0) < 65 },
+          { id: 'NVMe-2', name: 'Available Spare', val: `${nvme.availableSparePct ?? 100}%`, raw: `Schwelle: ${nvme.availableSpareThresholdPct ?? 10}%`, ok: (nvme.availableSparePct ?? 100) > (nvme.availableSpareThresholdPct ?? 10) },
+          { id: 'NVMe-3', name: 'Percentage Used (Wear)', val: `${nvme.percentageUsed ?? 0}%`, raw: `${nvme.percentageUsed ?? 0}% verbraucht`, ok: (nvme.percentageUsed ?? 0) < 90 },
+          { id: 'NVMe-4', name: 'Power On Hours', val: `${nvme.powerOnHours ?? 0}`, raw: `${nvme.powerCycles ?? 0} Power-Cycles`, ok: true },
+          { id: 'NVMe-5', name: 'Media & Data Errors', val: `${nvme.mediaErrors ?? 0}`, raw: `${nvme.numErrLogEntries ?? 0} Error-Log-Einträge`, ok: (nvme.mediaErrors ?? 0) === 0 }
+        ];
+        attrsBody.innerHTML = nvmeRows
+          .map(
+            (r) => `
+            <tr>
+              <td class="num mono">${r.id}</td>
+              <td class="mono"><strong>${escapeHtml(r.name)}</strong></td>
+              <td class="num mono">${escapeHtml(r.val)}</td>
+              <td class="num mono hide-sm">—</td>
+              <td class="num mono hide-sm">—</td>
+              <td class="mono">${escapeHtml(r.raw)}</td>
+              <td><span class="tag ${r.ok ? 'tag-ok' : 'tag-crit'}">${r.ok ? 'OK' : 'Warnung'}</span></td>
+            </tr>
+          `
+          )
+          .join('');
+      } else {
+        const fallbackRows = [
+          { id: 'SYS-1', name: 'Block-Scheduler & Queue', val: q.scheduler || 'default', raw: `nr_requests: ${q.nrRequests ?? '—'} · ReadAhead: ${q.readAheadKb ?? '—'} KB`, ok: true },
+          { id: 'SYS-2', name: 'Sektorgröße (Phys / Log)', val: `${q.physicalBlockSize || 4096} B`, raw: `Logisch: ${q.logicalBlockSize || 512} B`, ok: true },
+          { id: 'SYS-3', name: 'TRIM / Discard Granularity', val: hw.trimSupported ? 'Aktiv' : 'Inaktiv', raw: `${q.discardGranularity || 0} Bytes`, ok: true },
+          { id: 'SYS-4', name: 'Speicher-Belegung', val: `${disk.usedPercent ?? 0}%`, raw: `${formatBytesDecimal(disk.availableBytes || 0)} frei von ${formatBytesDecimal(disk.totalBytes || 0)}`, ok: (disk.usedPercent || 0) < 90 }
+        ];
+        attrsBody.innerHTML = fallbackRows
+          .map(
+            (r) => `
+            <tr>
+              <td class="num mono">${r.id}</td>
+              <td class="mono"><strong>${escapeHtml(r.name)}</strong></td>
+              <td class="num mono">${escapeHtml(String(r.val))}</td>
+              <td class="num mono hide-sm">—</td>
+              <td class="num mono hide-sm">—</td>
+              <td class="mono" style="font-size:11.5px;">${escapeHtml(r.raw)}</td>
+              <td><span class="tag ${r.ok ? 'tag-ok' : 'tag-warn'}">${r.ok ? 'OK' : 'Achtung'}</span></td>
+            </tr>
+          `
+          )
+          .join('');
+      }
+    }
+
+    if (Array.isArray(data.benchmarks) && data.benchmarks.length > 0 && !state.selectedBenchmarkResult) {
+      renderDriveBenchmarkDetail(data.benchmarks[0]);
+    }
+  }
+
+  function formatLatencySummary(lat) {
+    if (!lat) return 'Avg: — · p50: — · p95: — · p99: — · Max: —';
+    return `Avg: ${lat.avgMs} ms · p50: ${lat.p50Ms} ms · p95: ${lat.p95Ms} ms · p99: ${lat.p99Ms} ms · Max: ${lat.maxMs} ms`;
+  }
+
+  function renderDriveBenchmarkDetail(b) {
+    if (!b || !b.seqWrite) return;
+    state.selectedBenchmarkResult = b;
+
+    const summaryEl = document.getElementById('drive-bench-summary-text');
+    if (summaryEl) {
+      const ts = b.timestamp ? new Date(b.timestamp).toLocaleString('de-DE') : '—';
+      summaryEl.textContent = `${b.label || b.mountpoint} (${b.device}) · ${b.sizeMb} MB Testdatei · Stand: ${ts}`;
+    }
+    const tierEl = document.getElementById('drive-bench-tier-badge');
+    if (tierEl) tierEl.textContent = `${b.tier || b.diskType || 'Storage'} · Score ${b.score}/100`;
+    const gradeEl = document.getElementById('drive-bench-grade-pill');
+    if (gradeEl) gradeEl.textContent = `${b.grade} (${b.score})`;
+
+    // 1. Seq Write
+    document.getElementById('db-seq-write-mbs').textContent = `${b.seqWrite.mbPerSec} MB/s`;
+    document.getElementById('db-seq-write-iops').textContent = `${formatNumber(b.seqWrite.iops)} IOPS`;
+    document.getElementById('db-seq-write-bar').style.width = `${Math.min(100, Math.round((b.seqWrite.mbPerSec / 1200) * 100))}%`;
+    document.getElementById('db-seq-write-lat').textContent = formatLatencySummary(b.seqWrite.latency);
+
+    // 2. Seq Read
+    document.getElementById('db-seq-read-mbs').textContent = `${b.seqRead.mbPerSec} MB/s`;
+    document.getElementById('db-seq-read-iops').textContent = `${formatNumber(b.seqRead.iops)} IOPS`;
+    document.getElementById('db-seq-read-bar').style.width = `${Math.min(100, Math.round((b.seqRead.mbPerSec / 1500) * 100))}%`;
+    document.getElementById('db-seq-read-lat').textContent = formatLatencySummary(b.seqRead.latency);
+
+    // 3. Random 4K Read
+    document.getElementById('db-rand-read-iops').textContent = `${formatNumber(b.rand4kRead.iops)} IOPS`;
+    document.getElementById('db-rand-read-mbs').textContent = `${b.rand4kRead.mbPerSec} MB/s`;
+    document.getElementById('db-rand-read-bar').style.width = `${Math.min(100, Math.round((b.rand4kRead.iops / 25000) * 100))}%`;
+    document.getElementById('db-rand-read-lat').textContent = formatLatencySummary(b.rand4kRead.latency);
+
+    // 4. Random 4K Write
+    document.getElementById('db-rand-write-iops').textContent = `${formatNumber(b.rand4kWrite.iops)} IOPS`;
+    document.getElementById('db-rand-write-mbs').textContent = `${b.rand4kWrite.mbPerSec} MB/s`;
+    document.getElementById('db-rand-write-bar').style.width = `${Math.min(100, Math.round((b.rand4kWrite.iops / 15000) * 100))}%`;
+    document.getElementById('db-rand-write-lat').textContent = formatLatencySummary(b.rand4kWrite.latency);
+
+    // Throughput Curve
+    const curveBox = document.getElementById('drive-seq-curve-bars');
+    if (curveBox) {
+      const rCurve = Array.isArray(b.seqRead.curve) ? b.seqRead.curve : [];
+      const wCurve = Array.isArray(b.seqWrite.curve) ? b.seqWrite.curve : [];
+      const len = Math.max(rCurve.length, wCurve.length);
+      const maxVal = Math.max(10, ...rCurve, ...wCurve);
+      if (len > 0) {
+        const cols = [];
+        for (let i = 0; i < len; i += 1) {
+          const rv = rCurve[i] ?? rCurve[rCurve.length - 1] ?? 0;
+          const wv = wCurve[i] ?? wCurve[wCurve.length - 1] ?? 0;
+          const rh = Math.max(6, Math.round((rv / maxVal) * 100));
+          const wh = Math.max(6, Math.round((wv / maxVal) * 100));
+          cols.push(`
+            <div class="drive-curve-col" title="Sample ${i + 1}: Lesen ${rv} MB/s · Schreiben ${wv} MB/s">
+              <div class="drive-curve-bar bar-read" style="height:${rh}%"></div>
+              <div class="drive-curve-bar bar-write" style="height:${wh}%"></div>
+            </div>
+          `);
+        }
+        curveBox.innerHTML = cols.join('');
+      }
+    }
+
+    // 4K Latency Histogram
+    const histBox = document.getElementById('drive-lat-histogram');
+    if (histBox) {
+      const rHist = b.rand4kRead.latency?.histogram || [0, 0, 0, 0, 0, 0];
+      const wHist = b.rand4kWrite.latency?.histogram || [0, 0, 0, 0, 0, 0];
+      const labels = ['< 0.1 ms', '0.1–0.5 ms', '0.5–1.0 ms', '1.0–5.0 ms', '5.0–15 ms', '> 15 ms'];
+      const totals = labels.map((_, idx) => (rHist[idx] || 0) + (wHist[idx] || 0));
+      const sumAll = Math.max(1, totals.reduce((a, c) => a + c, 0));
+      histBox.innerHTML = labels
+        .map((lbl, idx) => {
+          const count = totals[idx];
+          const pct = Math.round((count / sumAll) * 1000) / 10;
+          return `
+            <div class="lat-bucket-row mono">
+              <span>${escapeHtml(lbl)}</span>
+              <div class="lat-bucket-track"><div class="lat-bucket-fill" style="width:${Math.min(100, pct)}%"></div></div>
+              <span class="num">${pct.toFixed(1)}%</span>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  function renderDriveBenchmarkHistoryTable(list) {
+    const tbody = document.getElementById('drive-bench-history-tbody');
+    const countEl = document.getElementById('drive-bench-history-count');
+    if (!tbody) return;
+    const items = Array.isArray(list) ? list : [];
+    if (countEl) countEl.textContent = `${items.length} Läufe`;
+    if (items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="muted-text">Noch keine Benchmarks durchgeführt. Klicke oben auf „Benchmark starten“.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = items
+      .map((item, idx) => {
+        const ts = item.timestamp ? formatDateTimeShort(item.timestamp) : '—';
+        const p95 = item.rand4kRead?.latency?.p95Ms ?? '—';
+        return `
+          <tr data-bench-idx="${idx}" style="cursor:pointer;" title="Klicken, um Details dieses Laufs oben anzuzeigen">
+            <td class="mono" style="font-size:11.5px;white-space:nowrap;">${escapeHtml(ts)}</td>
+            <td>
+              <strong>${escapeHtml(item.label || item.mountpoint)}</strong>
+              <div class="muted-text mono" style="font-size:10.5px;">${escapeHtml(item.mountpoint)} · ${item.sizeMb} MB</div>
+            </td>
+            <td class="num mono" style="font-size:11.5px;">↓${item.seqRead?.mbPerSec ?? 0} / ↑${item.seqWrite?.mbPerSec ?? 0} MB/s</td>
+            <td class="num mono" style="font-size:11.5px;">R:${formatNumber(item.rand4kRead?.iops || 0)} / W:${formatNumber(item.rand4kWrite?.iops || 0)}</td>
+            <td class="num mono" style="font-size:11.5px;">${p95} ms</td>
+            <td><span class="tag tag-ok mono">${escapeHtml(item.grade || 'A')} (${item.score || 0})</span></td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadDriveBenchmarkHistoryAndState() {
+    try {
+      const res = await fetch('/api/storage/benchmark/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const st = await res.json();
+      state.driveBenchHistory = st.history || [];
+      renderDriveBenchmarkHistoryTable(state.driveBenchHistory);
+      if (st.result) {
+        renderDriveBenchmarkDetail(st.result);
+      } else if (state.driveBenchHistory.length > 0 && !state.selectedBenchmarkResult) {
+        renderDriveBenchmarkDetail(state.driveBenchHistory[0]);
+      }
+      if (st.running) {
+        pollDriveBenchmarkStatus();
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  function pollDriveBenchmarkStatus() {
+    if (driveBenchPollTimer) clearTimeout(driveBenchPollTimer);
+    const btn = document.getElementById('btn-drive-bench-run');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Benchmark läuft…';
+    }
+
+    const step = async () => {
+      try {
+        const res = await fetch('/api/storage/benchmark/status', { cache: 'no-store' });
+        if (!res.ok) return;
+        const st = await res.json();
+        setGlobalProgress(st.percent || 5);
+        setInlineProgress('drive-tester-progress', {
+          active: true,
+          percent: st.percent || 5,
+          label: st.phaseLabel || 'Benchmark läuft…'
+        });
+
+        if (st.liveMetrics) {
+          if (st.liveMetrics.seqWriteMBs) {
+            document.getElementById('db-seq-write-mbs').textContent = `${st.liveMetrics.seqWriteMBs} MB/s`;
+          }
+          if (st.liveMetrics.seqReadMBs) {
+            document.getElementById('db-seq-read-mbs').textContent = `${st.liveMetrics.seqReadMBs} MB/s`;
+          }
+          if (st.liveMetrics.randReadIops) {
+            document.getElementById('db-rand-read-iops').textContent = `${formatNumber(st.liveMetrics.randReadIops)} IOPS`;
+          }
+          if (st.liveMetrics.randWriteIops) {
+            document.getElementById('db-rand-write-iops').textContent = `${formatNumber(st.liveMetrics.randWriteIops)} IOPS`;
+          }
+        }
+
+        if (st.running) {
+          driveBenchPollTimer = setTimeout(step, 350);
+        } else {
+          endGlobalProgress();
+          setTimeout(() => setInlineProgress('drive-tester-progress', { active: false }), 800);
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = 'Benchmark starten';
+          }
+          if (st.error) {
+            alert(`Benchmark fehlgeschlagen: ${st.error}`);
+          }
+          state.driveBenchHistory = st.history || [];
+          renderDriveBenchmarkHistoryTable(state.driveBenchHistory);
+          if (st.result) {
+            renderDriveBenchmarkDetail(st.result);
+          }
+        }
+      } catch {
+        endGlobalProgress();
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Benchmark starten';
+        }
+      }
+    };
+    step();
+  }
+
+  async function triggerDriveBenchmark() {
+    const sel = document.getElementById('drive-tester-select');
+    const sizeSel = document.getElementById('drive-bench-size');
+    const target = sel?.value || state.activeDriveTesterTarget || '/';
+    const sizeMb = Number(sizeSel?.value) || 64;
+    const btn = document.getElementById('btn-drive-bench-run');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Starte…';
+    }
+    startGlobalProgress(4);
+    setInlineProgress('drive-tester-progress', {
+      active: true,
+      percent: 4,
+      label: `Starte 4-Phasen-Benchmark (${sizeMb} MB) auf ${target}…`
+    });
+
+    try {
+      const res = await fetch('/api/storage/benchmark', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target, sizeMb })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        endGlobalProgress();
+        setInlineProgress('drive-tester-progress', { active: false });
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Benchmark starten';
+        }
+        alert(data.error || 'Benchmark konnte nicht gestartet werden');
+        return;
+      }
+      pollDriveBenchmarkStatus();
+    } catch (err) {
+      endGlobalProgress();
+      setInlineProgress('drive-tester-progress', { active: false });
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Benchmark starten';
+      }
+      alert(err.message);
+    }
+  }
+
+  async function runSmartHardwareSelfTest(type = 'short') {
+    const dev = state.driveInspectData?.hardware?.device || state.driveInspectData?.disk?.device || '';
+    const msgEl = document.getElementById('drive-selftest-msg');
+    if (msgEl) msgEl.textContent = `Starte SMART-${type === 'long' ? 'Langtest' : 'Kurztest'}…`;
+    startGlobalProgress();
+    try {
+      const res = await fetch('/api/storage/selftest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: dev, type })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (msgEl) msgEl.textContent = data.error || 'Nicht unterstützt';
+      } else {
+        if (msgEl) msgEl.textContent = data.message || 'SMART-Selbsttest gestartet.';
+      }
+    } finally {
+      endGlobalProgress();
+    }
+  }
+
+  function initDriveTesterEvents() {
+    document.getElementById('btn-open-drive-tester')?.addEventListener('click', () => {
+      switchView('storage');
+      activateSubTab('storage', 'tester');
+      ensureDriveTesterReady();
+    });
+
+    document.getElementById('drive-tester-select')?.addEventListener('change', (e) => {
+      loadDriveInspection(e.target.value, true);
+    });
+
+    document.getElementById('btn-drive-inspect')?.addEventListener('click', () => {
+      loadDriveInspection(null, true);
+    });
+
+    document.getElementById('btn-drive-bench-run')?.addEventListener('click', () => {
+      triggerDriveBenchmark();
+    });
+
+    document.getElementById('btn-smart-selftest-short')?.addEventListener('click', () => {
+      runSmartHardwareSelfTest('short');
+    });
+
+    document.getElementById('btn-smart-selftest-long')?.addEventListener('click', () => {
+      runSmartHardwareSelfTest('long');
+    });
+
+    document.getElementById('drive-bench-history-tbody')?.addEventListener('click', (e) => {
+      const row = e.target.closest('tr[data-bench-idx]');
+      if (!row) return;
+      const item = (state.driveBenchHistory || [])[Number(row.dataset.benchIdx)];
+      if (item) renderDriveBenchmarkDetail(item);
+    });
+
+    document.addEventListener('click', (e) => {
+      const testDriveBtn = e.target.closest('[data-test-drive]');
+      if (!testDriveBtn) return;
+      const mp = testDriveBtn.dataset.testDrive;
+      switchView('storage');
+      activateSubTab('storage', 'tester');
+      ensureDriveTesterReady(mp);
+    });
+  }
+
   // ==================== BOOT ====================
   async function init() {
     initTheme();
@@ -7112,6 +7621,7 @@
     initSubTabs();
     initMobileNav();
     initNetworkContext();
+    initDriveTesterEvents();
     bindEvents();
     localStorage.removeItem('hs_mode');
     const urlView = new URLSearchParams(window.location.search).get('view');

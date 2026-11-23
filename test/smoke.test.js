@@ -175,3 +175,36 @@ test('Client network context detects Tailscale vs LAN access', async () => {
   assert.equal(lanData.viaLan, true);
   assert.equal(lanData.viaTailscale, false);
 });
+
+test('Drive Tester inspect & 4-phase benchmark execution', async () => {
+  const inspRes = await fetch(`${BASE_URL}/api/storage/inspect?target=${encodeURIComponent('/')}`);
+  assert.equal(inspRes.status, 200);
+  const inspData = await inspRes.json();
+  assert.equal(typeof inspData.smart?.healthScore, 'number');
+  assert.equal(typeof inspData.hardware?.queue?.physicalBlockSize, 'number');
+
+  const startRes = await fetch(`${BASE_URL}/api/storage/benchmark`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target: '/', sizeMb: 16 })
+  });
+  assert.equal(startRes.status, 200);
+
+  let statusData = null;
+  for (let i = 0; i < 60; i += 1) {
+    await new Promise((r) => setTimeout(r, 120));
+    const stRes = await fetch(`${BASE_URL}/api/storage/benchmark/status`);
+    assert.equal(stRes.status, 200);
+    statusData = await stRes.json();
+    if (!statusData.running) break;
+  }
+
+  assert(statusData && !statusData.running, 'Benchmark must finish');
+  assert.equal(statusData.error, null);
+  assert(statusData.result, 'Benchmark result must be present');
+  assert(statusData.result.seqWrite.mbPerSec > 0, 'seqWrite.mbPerSec must be > 0');
+  assert(statusData.result.seqRead.mbPerSec > 0, 'seqRead.mbPerSec must be > 0');
+  assert(statusData.result.rand4kRead.iops > 0, 'rand4kRead.iops must be > 0');
+  assert(statusData.result.rand4kWrite.iops > 0, 'rand4kWrite.iops must be > 0');
+  assert(Array.isArray(statusData.result.rand4kRead.latency.histogram));
+});

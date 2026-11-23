@@ -641,11 +641,656 @@ function getStorageHistory(limit = 60) {
   };
 }
 
+// ==================== DRIVE TESTER: DEEP SMART ANALYSIS & 4-PHASE BENCHMARK ====================
+const crypto = require('node:crypto');
+const fsp = fs.promises;
+
+const CRITICAL_SMART_IDS = new Set([5, 10, 184, 187, 188, 196, 197, 198, 201]);
+const WARN_SMART_IDS = new Set([1, 7, 177, 179, 180, 181, 182, 183, 190, 194, 199, 231, 232, 233]);
+
+function getBenchmarkHistoryFile() {
+  const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+  return path.join(dataDir, 'storage-benchmarks.json');
+}
+
+function loadDriveBenchmarkHistory(limit = 30) {
+  const file = getBenchmarkHistoryFile();
+  try {
+    if (!fs.existsSync(file)) return [];
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, Math.max(1, Math.min(100, Number(limit) || 30)));
+  } catch {
+    return [];
+  }
+}
+
+function saveDriveBenchmarkResult(entry) {
+  const file = getBenchmarkHistoryFile();
+  try {
+    const existing = loadDriveBenchmarkHistory(100);
+    existing.unshift(entry);
+    if (existing.length > 60) existing.length = 60;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(existing, null, 2), 'utf8');
+  } catch {
+    // ignore write error
+  }
+}
+
+function parseSmartAttributeStatus(attr) {
+  const id = Number(attr.id);
+  const value = Number(attr.value);
+  const thresh = Number(attr.thresh);
+  const rawVal = Number(attr.raw?.value ?? 0);
+  if (attr.when_failed && String(attr.when_failed).trim() && String(attr.when_failed).trim() !== '-') {
+    return 'crit';
+  }
+  if (Number.isFinite(thresh) && thresh > 0 && Number.isFinite(value) && value <= thresh) {
+    return 'crit';
+  }
+  if (CRITICAL_SMART_IDS.has(id) && rawVal > 0) {
+    return rawVal >= 10 ? 'crit' : 'warn';
+  }
+  if ((id === 190 || id === 194) && rawVal >= 55) {
+    return rawVal >= 65 ? 'crit' : 'warn';
+  }
+  if (WARN_SMART_IDS.has(id) && thresh > 0 && value - thresh <= 5) {
+    return 'warn';
+  }
+  return 'ok';
+}
+
+function readSysBlockQueueInfo(devBase) {
+  const sysRoot = fs.existsSync('/host/sys/block') ? '/host/sys/block' : '/sys/block';
+  const base = String(devBase || '').replace(/^\/dev\//, '');
+  const cleanDisk = base.startsWith('nvme')
+    ? base.replace(/p\d+$/, '')
+    : base.replace(/\d+$/, '');
+  const dir = path.join(sysRoot, cleanDisk, 'queue');
+  const readVal = (name) => {
+    try {
+      const p = path.join(dir, name);
+      if (fs.existsSync(p)) return fs.readFileSync(p, 'utf8').trim();
+    } catch {}
+    return null;
+  };
+  const schedulerRaw = readVal('scheduler');
+  let scheduler = schedulerRaw;
+  if (schedulerRaw && schedulerRaw.includes('[')) {
+    const m = schedulerRaw.match(/\[([^\]]+)\]/);
+    if (m) scheduler = m[1];
+  }
+  return {
+    blockDevice: cleanDisk || base,
+    rotational: readVal('rotational') === '1',
+    scheduler: scheduler || 'default',
+    physicalBlockSize: Number(readVal('physical_block_size')) || 4096,
+    logicalBlockSize: Number(readVal('logical_block_size')) || 512,
+    readAheadKb: Number(readVal('read_ahead_kb')) || null,
+    nrRequests: Number(readVal('nr_requests')) || null,
+    discardGranularity: Number(readVal('discard_granularity')) || 0
+  };
+}
+
+async function inspectDriveDetailed(targetMountOrDev, customLabels = {}) {
+  const storage = await collectStorageMetrics(customLabels);
+  const disk =
+    storage.disks.find((d) => d.mountpoint === targetMountOrDev || d.device === targetMountOrDev || d.id === targetMountOrDev) ||
+    storage.disks[0];
+
+  if (!disk) {
+    const err = new Error('Kein passendes Laufwerk gefunden.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const devPath = disk.device && disk.device.startsWith('/dev/') ? disk.device : null;
+  const parentDev = devPath
+    ? devPath.startsWith('/dev/nvme')
+      ? devPath.replace(/p\d+$/, '')
+      : devPath.replace(/\d+$/, '')
+    : null;
+
+  const queueInfo = readSysBlockQueueInfo(parentDev || devPath || disk.device);
+
+  let smartData = null;
+  let smartAvailable = false;
+  let smartNote = null;
+
+  for (const candidate of [parentDev, devPath].filter(Boolean)) {
+    try {
+      const { stdout } = await execFileAsync('smartctl', ['-i', '-H', '-A', '-l', 'selftest', '-l', 'error', '-j', candidate], {
+        timeout: 4500
+      });
+      smartData = JSON.parse(stdout);
+      smartAvailable = true;
+      break;
+    } catch (err) {
+      if (err?.stdout) {
+        try {
+          smartData = JSON.parse(err.stdout);
+          smartAvailable = Boolean(smartData?.model_name || smartData?.ata_smart_attributes || smartData?.nvme_smart_health_information_log);
+          if (smartAvailable) break;
+        } catch {}
+      }
+      smartNote = 'Direkter SMART-Hardwarezugriff im Container eingeschränkt oder virtuelles Blockgerät — Kernel-/Queue-Diagnose aktiv.';
+    }
+  }
+
+  const attributes = [];
+  const rawAttrs = smartData?.ata_smart_attributes?.table || [];
+  for (const a of rawAttrs) {
+    attributes.push({
+      id: a.id,
+      name: a.name || `Attr_${a.id}`,
+      value: a.value,
+      worst: a.worst,
+      thresh: a.thresh,
+      rawValue: a.raw?.value ?? 0,
+      rawString: a.raw?.string || String(a.raw?.value ?? 0),
+      flags: a.flags?.string || '',
+      status: parseSmartAttributeStatus(a)
+    });
+  }
+
+  let nvmeHealth = null;
+  const nvmeLog = smartData?.nvme_smart_health_information_log;
+  if (nvmeLog) {
+    nvmeHealth = {
+      criticalWarning: nvmeLog.critical_warning ?? 0,
+      temperatureCelsius: nvmeLog.temperature ?? disk.temperatureCelsius,
+      availableSparePct: nvmeLog.available_spare ?? null,
+      availableSpareThresholdPct: nvmeLog.available_spare_threshold ?? null,
+      percentageUsed: nvmeLog.percentage_used ?? null,
+      dataUnitsRead: nvmeLog.data_units_read ?? null,
+      dataUnitsWritten: nvmeLog.data_units_written ?? null,
+      hostReads: nvmeLog.host_reads ?? null,
+      hostWrites: nvmeLog.host_writes ?? null,
+      powerCycles: nvmeLog.power_cycles ?? null,
+      powerOnHours: nvmeLog.power_on_hours ?? disk.powerOnHours,
+      unsafeShutdowns: nvmeLog.unsafe_shutdowns ?? null,
+      mediaErrors: nvmeLog.media_errors ?? 0,
+      numErrLogEntries: nvmeLog.num_err_log_entries ?? 0
+    };
+  }
+
+  const selfTests = (smartData?.ata_smart_self_test_log?.standard?.table || []).slice(0, 8).map((t) => ({
+    type: t.type?.string || 'Self-Test',
+    status: t.status?.string || 'Abgeschlossen',
+    passed: t.status?.passed !== false,
+    lifetimeHours: t.lifetime_hours ?? null,
+    remainingPercent: t.status?.remaining_percent ?? 0
+  }));
+
+  let healthScore = 100;
+  const warnings = [];
+  if (disk.healthy === false || smartData?.smart_status?.passed === false) {
+    healthScore -= 45;
+    warnings.push('SMART meldet kritischen Gesamtzustand');
+  }
+  for (const attr of attributes) {
+    if (attr.status === 'crit') {
+      healthScore -= 25;
+      warnings.push(`Kritisches SMART-Attribut #${attr.id} (${attr.name}): ${attr.rawString}`);
+    } else if (attr.status === 'warn') {
+      healthScore -= 10;
+      warnings.push(`Auffälliges SMART-Attribut #${attr.id} (${attr.name}): ${attr.rawString}`);
+    }
+  }
+  if (nvmeHealth) {
+    if (nvmeHealth.mediaErrors > 0) {
+      healthScore -= 30;
+      warnings.push(`NVMe Media Errors: ${nvmeHealth.mediaErrors}`);
+    }
+    if (Number(nvmeHealth.percentageUsed) >= 90) {
+      healthScore -= 15;
+      warnings.push(`NVMe Abnutzung (Percentage Used): ${nvmeHealth.percentageUsed}%`);
+    }
+  }
+  if (typeof disk.temperatureCelsius === 'number') {
+    if (disk.temperatureCelsius >= 60) {
+      healthScore -= 20;
+      warnings.push(`Hohe Laufwerkstemperatur (${disk.temperatureCelsius} °C)`);
+    } else if (disk.temperatureCelsius >= 50) {
+      healthScore -= 8;
+      warnings.push(`Erhöhte Laufwerkstemperatur (${disk.temperatureCelsius} °C)`);
+    }
+  }
+  if (disk.usedPercent >= 95) {
+    healthScore -= 12;
+    warnings.push(`Speicherplatz fast erschöpft (${disk.usedPercent}%)`);
+  } else if (disk.usedPercent >= 88) {
+    healthScore -= 5;
+    warnings.push(`Hohe Speicherbelegung (${disk.usedPercent}%)`);
+  }
+  healthScore = Math.max(0, Math.min(100, Math.round(healthScore)));
+
+  const history = loadDriveBenchmarkHistory(30).filter(
+    (b) => b.mountpoint === disk.mountpoint || b.device === disk.device
+  );
+
+  return {
+    inspectedAt: new Date().toISOString(),
+    disk,
+    hardware: {
+      device: parentDev || devPath || disk.device,
+      partition: disk.device,
+      model: smartData?.model_name || disk.model || `${disk.diskType} (${disk.fsType})`,
+      family: smartData?.model_family || null,
+      serialNumber: smartData?.serial_number || null,
+      firmwareVersion: smartData?.firmware_version || null,
+      rotationRate: smartData?.rotation_rate ?? (queueInfo.rotational ? 7200 : 0),
+      formFactor: smartData?.form_factor?.name || null,
+      interfaceSpeed: smartData?.interface_speed?.current?.string || smartData?.nvme_pci_vendor ? 'PCIe / NVMe' : null,
+      powerCycles: smartData?.power_cycle_count ?? nvmeHealth?.powerCycles ?? null,
+      powerOnHours: smartData?.power_on_time?.hours ?? nvmeHealth?.powerOnHours ?? disk.powerOnHours,
+      temperatureCelsius: smartData?.temperature?.current ?? nvmeHealth?.temperatureCelsius ?? disk.temperatureCelsius,
+      trimSupported: queueInfo.discardGranularity > 0,
+      queue: queueInfo
+    },
+    smart: {
+      available: smartAvailable,
+      passed: smartData?.smart_status?.passed ?? disk.healthy,
+      note: smartNote,
+      healthScore,
+      warnings,
+      attributes,
+      nvmeHealth,
+      selfTests
+    },
+    benchmarks: history.slice(0, 12)
+  };
+}
+
+async function triggerSmartSelfTest(targetDevice, testType = 'short') {
+  const mode = testType === 'long' ? 'long' : 'short';
+  const rawDev = String(targetDevice || '').trim();
+  if (!/^\/dev\/[a-zA-Z0-9_-]+$/.test(rawDev)) {
+    const err = new Error('Für einen Hardware-SMART-Selbsttest wird ein physisches Blockgerät (/dev/sdX oder /dev/nvmeXn1) benötigt.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const parentDev = rawDev.startsWith('/dev/nvme') ? rawDev.replace(/p\d+$/, '') : rawDev.replace(/\d+$/, '');
+  try {
+    const { stdout } = await execFileAsync('smartctl', ['-t', mode, parentDev], { timeout: 6000 });
+    return {
+      ok: true,
+      device: parentDev,
+      testType: mode,
+      message: `SMART-${mode === 'long' ? 'Langzeittest' : 'Kurztest'} auf ${parentDev} gestartet.`,
+      output: String(stdout || '').trim().slice(0, 500)
+    };
+  } catch (err) {
+    const out = String(err?.stdout || err?.stderr || err?.message || '').trim();
+    const error = new Error(
+      `SMART-Selbsttest auf ${parentDev} konnte nicht gestartet werden (ggf. privileged: true erforderlich): ${out.slice(0, 220)}`
+    );
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+let activeDriveBenchmark = {
+  running: false,
+  id: null,
+  mountpoint: null,
+  label: null,
+  device: null,
+  diskType: null,
+  sizeMb: 128,
+  phase: 'idle',
+  phaseLabel: 'Bereit',
+  percent: 0,
+  startedAt: null,
+  finishedAt: null,
+  error: null,
+  liveMetrics: {},
+  result: null
+};
+
+function computeStatsFromLatencies(samplesMs) {
+  if (!Array.isArray(samplesMs) || samplesMs.length === 0) {
+    return { avgMs: 0, minMs: 0, p50Ms: 0, p95Ms: 0, p99Ms: 0, maxMs: 0, histogram: [0, 0, 0, 0, 0, 0] };
+  }
+  const sorted = [...samplesMs].sort((a, b) => a - b);
+  const n = sorted.length;
+  const sum = sorted.reduce((a, b) => a + b, 0);
+  const pick = (q) => sorted[Math.min(n - 1, Math.max(0, Math.floor(q * (n - 1))))];
+
+  // 6 buckets: <0.1ms, 0.1-0.5ms, 0.5-1ms, 1-5ms, 5-15ms, >15ms
+  const buckets = [0, 0, 0, 0, 0, 0];
+  for (const ms of sorted) {
+    if (ms < 0.1) buckets[0] += 1;
+    else if (ms < 0.5) buckets[1] += 1;
+    else if (ms < 1.0) buckets[2] += 1;
+    else if (ms < 5.0) buckets[3] += 1;
+    else if (ms < 15.0) buckets[4] += 1;
+    else buckets[5] += 1;
+  }
+
+  return {
+    avgMs: Math.round((sum / n) * 1000) / 1000,
+    minMs: Math.round(sorted[0] * 1000) / 1000,
+    p50Ms: Math.round(pick(0.5) * 1000) / 1000,
+    p95Ms: Math.round(pick(0.95) * 1000) / 1000,
+    p99Ms: Math.round(pick(0.99) * 1000) / 1000,
+    maxMs: Math.round(sorted[n - 1] * 1000) / 1000,
+    histogram: buckets
+  };
+}
+
+function resolveWritableBenchDir(mountpoint) {
+  const candidates = [];
+  if (mountpoint && mountpoint !== '/') {
+    candidates.push(mountpoint);
+  }
+  const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+  if (mountpoint === '/' || !mountpoint) {
+    candidates.push(dataDir, '/tmp');
+  } else {
+    candidates.push(dataDir, '/tmp');
+  }
+
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch {}
+  }
+  throw new Error(`Kein Schreibzugriff auf ${mountpoint || '/'} für Benchmark-Testdatei.`);
+}
+
+function computeBenchmarkGrade(seqWriteMBs, seqReadMBs, randReadIops, randWriteIops) {
+  const seqAvg = (seqWriteMBs + seqReadMBs) / 2;
+  const iopsAvg = (randReadIops + randWriteIops) / 2;
+  const seqScore = Math.min(60, Math.round((Math.log10(1 + seqAvg) / Math.log10(3500)) * 60));
+  const iopsScore = Math.min(40, Math.round((Math.log10(1 + iopsAvg) / Math.log10(60000)) * 40));
+  const score = Math.max(10, Math.min(100, seqScore + iopsScore));
+
+  let tier = 'SATA HDD / Basis-Speicher';
+  let grade = 'B';
+  if (seqAvg >= 1200 || iopsAvg >= 15000) {
+    tier = 'NVMe High-Speed SSD';
+    grade = 'S+';
+  } else if (seqAvg >= 380 || iopsAvg >= 4500) {
+    tier = 'Performance SSD';
+    grade = 'A+';
+  } else if (seqAvg >= 180 || iopsAvg >= 1200) {
+    tier = 'SATA SSD / Fast Pool';
+    grade = 'A';
+  } else if (seqAvg >= 80) {
+    tier = 'NAS HDD / Array';
+    grade = 'B';
+  } else {
+    tier = 'Langsamer Datenträger / USB';
+    grade = 'C';
+  }
+  return { score, grade, tier };
+}
+
+async function executeDriveBenchmarkJob(disk, sizeMb) {
+  const benchDir = resolveWritableBenchDir(disk.mountpoint);
+  const benchFile = path.join(benchDir, `.hs-drive-bench-${process.pid}-${Date.now()}.tmp`);
+  const totalBytes = sizeMb * 1024 * 1024;
+  const seqBlockSize = 1024 * 1024; // 1 MiB
+  const randBlockSize = 4096; // 4 KiB
+  const totalBlocks = Math.max(16, Math.floor(totalBytes / seqBlockSize));
+  const randSampleCount = Math.min(600, Math.max(200, sizeMb * 3));
+
+  const seqBuf = crypto.randomBytes(seqBlockSize);
+  const randBuf = crypto.randomBytes(randBlockSize);
+  const readSeqBuf = Buffer.allocUnsafe(seqBlockSize);
+  const readRandBuf = Buffer.allocUnsafe(randBlockSize);
+
+  let fh = null;
+  try {
+    // ==================== PHASE 1: SEQUENTIAL WRITE (1 MiB Blocks + fsync) ====================
+    activeDriveBenchmark.phase = 'seq_write';
+    activeDriveBenchmark.phaseLabel = `Phase 1/4: Sequenzielles Schreiben (${sizeMb} MB, 1 MiB Blöcke + fsync)…`;
+    activeDriveBenchmark.percent = 4;
+
+    fh = await fsp.open(benchFile, 'w+');
+    const seqWriteSamplesMs = [];
+    const seqWriteCurve = [];
+    const tSeqWriteStart = process.hrtime.bigint();
+
+    for (let i = 0; i < totalBlocks; i += 1) {
+      const t0 = process.hrtime.bigint();
+      await fh.write(seqBuf, 0, seqBlockSize, i * seqBlockSize);
+      if ((i + 1) % 8 === 0 || i === totalBlocks - 1) {
+        await fh.datasync();
+      }
+      const dtMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      seqWriteSamplesMs.push(dtMs);
+      const elapsedSec = Math.max(0.001, Number(process.hrtime.bigint() - tSeqWriteStart) / 1e9);
+      const curMBs = Math.round(((i + 1) / elapsedSec) * 10) / 10;
+      if (i % Math.max(1, Math.floor(totalBlocks / 16)) === 0 || i === totalBlocks - 1) {
+        seqWriteCurve.push(curMBs);
+      }
+      activeDriveBenchmark.percent = 4 + Math.round(((i + 1) / totalBlocks) * 24);
+      activeDriveBenchmark.liveMetrics.seqWriteMBs = curMBs;
+    }
+
+    const seqWriteTotalSec = Math.max(0.001, Number(process.hrtime.bigint() - tSeqWriteStart) / 1e9);
+    const seqWriteMBs = Math.round((sizeMb / seqWriteTotalSec) * 10) / 10;
+    const seqWriteStats = computeStatsFromLatencies(seqWriteSamplesMs);
+    activeDriveBenchmark.liveMetrics.seqWriteMBs = seqWriteMBs;
+
+    // ==================== PHASE 2: SEQUENTIAL READ (1 MiB Blocks) ====================
+    activeDriveBenchmark.phase = 'seq_read';
+    activeDriveBenchmark.phaseLabel = `Phase 2/4: Sequenzielles Lesen (${sizeMb} MB, 1 MiB Blöcke)…`;
+    const seqReadSamplesMs = [];
+    const seqReadCurve = [];
+    const tSeqReadStart = process.hrtime.bigint();
+
+    for (let i = 0; i < totalBlocks; i += 1) {
+      const t0 = process.hrtime.bigint();
+      await fh.read(readSeqBuf, 0, seqBlockSize, i * seqBlockSize);
+      const dtMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      seqReadSamplesMs.push(dtMs);
+      const elapsedSec = Math.max(0.001, Number(process.hrtime.bigint() - tSeqReadStart) / 1e9);
+      const curMBs = Math.round(((i + 1) / elapsedSec) * 10) / 10;
+      if (i % Math.max(1, Math.floor(totalBlocks / 16)) === 0 || i === totalBlocks - 1) {
+        seqReadCurve.push(curMBs);
+      }
+      activeDriveBenchmark.percent = 28 + Math.round(((i + 1) / totalBlocks) * 24);
+      activeDriveBenchmark.liveMetrics.seqReadMBs = curMBs;
+    }
+
+    const seqReadTotalSec = Math.max(0.001, Number(process.hrtime.bigint() - tSeqReadStart) / 1e9);
+    const seqReadMBs = Math.round((sizeMb / seqReadTotalSec) * 10) / 10;
+    const seqReadStats = computeStatsFromLatencies(seqReadSamplesMs);
+    activeDriveBenchmark.liveMetrics.seqReadMBs = seqReadMBs;
+
+    // ==================== PHASE 3: RANDOM 4K READ (IOPS & Latency Percentiles) ====================
+    activeDriveBenchmark.phase = 'rand_read';
+    activeDriveBenchmark.phaseLabel = `Phase 3/4: Random 4K Lesen (${randSampleCount} I/O-Zugriffe, IOPS & Latenz)…`;
+    const maxPages = Math.max(1, Math.floor(totalBytes / randBlockSize));
+    const randReadSamplesMs = [];
+    const tRandReadStart = process.hrtime.bigint();
+
+    for (let i = 0; i < randSampleCount; i += 1) {
+      const pageIdx = Math.floor(Math.random() * maxPages);
+      const offset = pageIdx * randBlockSize;
+      const t0 = process.hrtime.bigint();
+      await fh.read(readRandBuf, 0, randBlockSize, offset);
+      const dtMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      randReadSamplesMs.push(dtMs);
+      if ((i + 1) % 25 === 0 || i === randSampleCount - 1) {
+        const elapsedSec = Math.max(0.0005, Number(process.hrtime.bigint() - tRandReadStart) / 1e9);
+        activeDriveBenchmark.liveMetrics.randReadIops = Math.round((i + 1) / elapsedSec);
+        activeDriveBenchmark.percent = 52 + Math.round(((i + 1) / randSampleCount) * 24);
+      }
+    }
+
+    const randReadTotalSec = Math.max(0.0005, Number(process.hrtime.bigint() - tRandReadStart) / 1e9);
+    const randReadIops = Math.round(randSampleCount / randReadTotalSec);
+    const randReadMBs = Math.round(((randSampleCount * randBlockSize) / (1024 * 1024) / randReadTotalSec) * 100) / 100;
+    const randReadStats = computeStatsFromLatencies(randReadSamplesMs);
+    activeDriveBenchmark.liveMetrics.randReadIops = randReadIops;
+
+    // ==================== PHASE 4: RANDOM 4K WRITE (Synced Batches, IOPS & Latency) ====================
+    activeDriveBenchmark.phase = 'rand_write';
+    activeDriveBenchmark.phaseLabel = `Phase 4/4: Random 4K Schreiben (${randSampleCount} I/O-Zugriffe + Sync)…`;
+    const randWriteSamplesMs = [];
+    const tRandWriteStart = process.hrtime.bigint();
+
+    for (let i = 0; i < randSampleCount; i += 1) {
+      const pageIdx = Math.floor(Math.random() * maxPages);
+      const offset = pageIdx * randBlockSize;
+      const t0 = process.hrtime.bigint();
+      await fh.write(randBuf, 0, randBlockSize, offset);
+      if ((i + 1) % 32 === 0 || i === randSampleCount - 1) {
+        await fh.datasync();
+      }
+      const dtMs = Number(process.hrtime.bigint() - t0) / 1e6;
+      randWriteSamplesMs.push(dtMs);
+      if ((i + 1) % 25 === 0 || i === randSampleCount - 1) {
+        const elapsedSec = Math.max(0.0005, Number(process.hrtime.bigint() - tRandWriteStart) / 1e9);
+        activeDriveBenchmark.liveMetrics.randWriteIops = Math.round((i + 1) / elapsedSec);
+        activeDriveBenchmark.percent = 76 + Math.round(((i + 1) / randSampleCount) * 24);
+      }
+    }
+
+    const randWriteTotalSec = Math.max(0.0005, Number(process.hrtime.bigint() - tRandWriteStart) / 1e9);
+    const randWriteIops = Math.round(randSampleCount / randWriteTotalSec);
+    const randWriteMBs = Math.round(((randSampleCount * randBlockSize) / (1024 * 1024) / randWriteTotalSec) * 100) / 100;
+    const randWriteStats = computeStatsFromLatencies(randWriteSamplesMs);
+    activeDriveBenchmark.liveMetrics.randWriteIops = randWriteIops;
+
+    const rating = computeBenchmarkGrade(seqWriteMBs, seqReadMBs, randReadIops, randWriteIops);
+
+    const finalResult = {
+      id: activeDriveBenchmark.id,
+      timestamp: new Date().toISOString(),
+      mountpoint: disk.mountpoint,
+      label: disk.label,
+      device: disk.device,
+      diskType: disk.diskType,
+      fsType: disk.fsType,
+      model: disk.model || null,
+      sizeMb,
+      score: rating.score,
+      grade: rating.grade,
+      tier: rating.tier,
+      seqWrite: {
+        mbPerSec: seqWriteMBs,
+        iops: Math.round(totalBlocks / seqWriteTotalSec),
+        durationSec: Math.round(seqWriteTotalSec * 100) / 100,
+        curve: seqWriteCurve,
+        latency: seqWriteStats
+      },
+      seqRead: {
+        mbPerSec: seqReadMBs,
+        iops: Math.round(totalBlocks / seqReadTotalSec),
+        durationSec: Math.round(seqReadTotalSec * 100) / 100,
+        curve: seqReadCurve,
+        latency: seqReadStats
+      },
+      rand4kRead: {
+        iops: randReadIops,
+        mbPerSec: randReadMBs,
+        samples: randSampleCount,
+        durationSec: Math.round(randReadTotalSec * 100) / 100,
+        latency: randReadStats
+      },
+      rand4kWrite: {
+        iops: randWriteIops,
+        mbPerSec: randWriteMBs,
+        samples: randSampleCount,
+        durationSec: Math.round(randWriteTotalSec * 100) / 100,
+        latency: randWriteStats
+      }
+    };
+
+    saveDriveBenchmarkResult(finalResult);
+    activeDriveBenchmark.phase = 'done';
+    activeDriveBenchmark.phaseLabel = `Benchmark abgeschlossen — Score ${finalResult.score}/100 (${finalResult.grade})`;
+    activeDriveBenchmark.percent = 100;
+    activeDriveBenchmark.finishedAt = finalResult.timestamp;
+    activeDriveBenchmark.result = finalResult;
+  } catch (err) {
+    activeDriveBenchmark.phase = 'error';
+    activeDriveBenchmark.phaseLabel = `Fehler: ${err.message}`;
+    activeDriveBenchmark.error = err.message;
+    activeDriveBenchmark.finishedAt = new Date().toISOString();
+  } finally {
+    activeDriveBenchmark.running = false;
+    if (fh) {
+      try { await fh.close(); } catch {}
+    }
+    try { await fsp.unlink(benchFile); } catch {}
+  }
+}
+
+async function startDriveBenchmark(targetMountOrDev, sizeMb = 128, customLabels = {}) {
+  if (activeDriveBenchmark.running) {
+    const err = new Error('Ein Festplatten-Benchmark läuft bereits. Bitte warte, bis dieser abgeschlossen ist.');
+    err.statusCode = 409;
+    throw err;
+  }
+  const storage = await collectStorageMetrics(customLabels);
+  const disk =
+    storage.disks.find((d) => d.mountpoint === targetMountOrDev || d.device === targetMountOrDev || d.id === targetMountOrDev) ||
+    storage.disks[0];
+
+  if (!disk) {
+    const err = new Error('Kein Laufwerk zum Benchmarken gefunden.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const clampedMb = Math.min(512, Math.max(16, Number(sizeMb) || 128));
+  if (disk.availableBytes && disk.availableBytes < clampedMb * 2 * 1024 * 1024) {
+    const err = new Error(`Zu wenig freier Speicher auf ${disk.mountpoint} für einen ${clampedMb}-MB-Benchmark.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  activeDriveBenchmark = {
+    running: true,
+    id: `bench-${Date.now()}`,
+    mountpoint: disk.mountpoint,
+    label: disk.label,
+    device: disk.device,
+    diskType: disk.diskType,
+    sizeMb: clampedMb,
+    phase: 'starting',
+    phaseLabel: `Initialisiere ${clampedMb} MB Benchmark auf ${disk.label} (${disk.mountpoint})…`,
+    percent: 2,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null,
+    liveMetrics: { seqWriteMBs: 0, seqReadMBs: 0, randReadIops: 0, randWriteIops: 0 },
+    result: null
+  };
+
+  setImmediate(() => {
+    executeDriveBenchmarkJob(disk, clampedMb);
+  });
+
+  return getDriveBenchmarkStatus();
+}
+
+function getDriveBenchmarkStatus() {
+  return {
+    ...activeDriveBenchmark,
+    history: loadDriveBenchmarkHistory(20)
+  };
+}
+
 module.exports = {
   collectStorageMetrics,
   getStorageHistory,
   recordStorageHistory,
   mountHostDevice,
   unmountHostPath,
-  formatHostDevice
+  formatHostDevice,
+  inspectDriveDetailed,
+  triggerSmartSelfTest,
+  startDriveBenchmark,
+  getDriveBenchmarkStatus,
+  loadDriveBenchmarkHistory
 };
