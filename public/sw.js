@@ -1,10 +1,10 @@
-const CACHE_NAME = 'homeserver-shell-v11';
+const CACHE_NAME = 'homeserver-shell-v12';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/styles.css?v=11',
-  '/qr.js?v=11',
-  '/app.js?v=11',
+  '/styles.css?v=12',
+  '/qr.js?v=12',
+  '/app.js?v=12',
   '/manifest.webmanifest',
   '/icon.svg',
   '/icon-192.png',

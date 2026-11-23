@@ -3447,3 +3447,121 @@ code {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== COMPREHENSIVE MOBILE POLISH ACROSS ALL MENUS ==================== */
+#media-donut-canvas {
+  width: 156px;
+  height: 156px;
+  display: block;
+}
+
+.drive-smart-table-box,
+.drive-bench-history-box,
+.drive-chart-box,
+.drive-bench-kpi,
+.files-main {
+  min-width: 0;
+}
+
+@media (max-width: 680px) {
+  .disks-grid,
+  .portainer-stacks-grid,
+  .appstore-grid,
+  .host-vpn-grid,
+  .services-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .files-grid-view {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .disk-top {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .disk-badges {
+    flex-wrap: wrap;
+  }
+
+  .disk-capacity-row {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .disk-stats-footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .files-roots-list {
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .files-roots-list::-webkit-scrollbar {
+    display: none;
+  }
+  .file-root-btn {
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+    background: var(--bg-elevated);
+    border-color: var(--border);
+  }
+
+  .files-toolbar,
+  .bulk-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .files-toolbar input[type="search"],
+  .section-actions input[type="search"],
+  .drive-tester-controls select {
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .drive-tester-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  .drive-tester-controls select {
+    grid-column: span 2;
+  }
+
+  .dynamic-row,
+  .dynamic-row-3,
+  .dynamic-row-4 {
+    grid-template-columns: 1fr !important;
+  }
+
+  .theme-picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .docker-updates-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .segmented-sm {
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .data-table th,
+  .data-table td {
+    padding: 8px 9px;
+    font-size: 12px;
+  }
+}

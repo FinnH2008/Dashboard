@@ -1374,9 +1374,11 @@
     const canvas = document.getElementById('media-donut-canvas');
     if (!canvas || !state.snapshot) return;
     const dpr = window.devicePixelRatio || 1;
-    const size = 160;
+    const size = 156;
     canvas.width = size * dpr;
     canvas.height = size * dpr;
+    canvas.style.width = `${size}px`;
+    canvas.style.height = `${size}px`;
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, size, size);
