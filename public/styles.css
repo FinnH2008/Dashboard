@@ -3568,3 +3568,111 @@ code {
 
 .security-banner { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--accent-amber, #f5a623); background: rgba(245, 166, 35, 0.12); font-size: 13px; line-height: 1.45; }
 .security-banner.hidden { display: none; }
+
+/* ==================== Mobile-Rework: kompaktere Topbar, lesbare Titel, schlankere Listen ==================== */
+@media (max-width: 680px) {
+  .topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .topbar-crumb {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 15px;
+  }
+  .topbar-controls {
+    flex: 0 0 auto;
+  }
+  .topbar-controls .icon-btn {
+    min-width: 40px;
+    padding-left: 10px;
+    padding-right: 10px;
+    justify-content: center;
+  }
+  .topbar-controls .kbd,
+  #net-context-label,
+  #btn-power {
+    display: none !important;
+  }
+  .section-header h2 {
+    font-size: 18px;
+    line-height: 1.25;
+  }
+  .section-subtitle {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  /* Dateiliste: Zeilen als kompakte Karten statt breiter Tabelle */
+  table:has(> #files-tbody) thead {
+    display: none;
+  }
+  table:has(> #files-tbody),
+  #files-tbody {
+    display: block;
+    width: 100%;
+  }
+  #files-tbody tr {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    grid-template-areas:
+      "cb name"
+      ". meta"
+      ". act";
+    align-items: center;
+    column-gap: 6px;
+    padding: 8px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #files-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+  }
+  #files-tbody td:nth-child(1) { grid-area: cb; }
+  #files-tbody td:nth-child(2) { grid-area: name; }
+  #files-tbody td:nth-child(3) { display: none; }
+  #files-tbody td:nth-child(4) { grid-area: meta; font-size: 11px; color: var(--text-muted); text-align: left; }
+  #files-tbody td:nth-child(5) { display: none; }
+  #files-tbody td:nth-child(6) {
+    grid-area: act;
+    text-align: left;
+    padding-top: 6px;
+  }
+  #files-tbody .table-actions-row {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+  #files-tbody .table-actions-row::-webkit-scrollbar {
+    display: none;
+  }
+  #files-tbody .table-actions-row > * {
+    flex: 0 0 auto;
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .file-entry-btn {
+    text-align: left;
+  }
+  .file-entry-btn > span:last-child {
+    overflow-wrap: anywhere;
+  }
+  .mobile-sheet-item.mobile-sheet-danger {
+    color: var(--accent-red, #ff453a);
+  }
+}

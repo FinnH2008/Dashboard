@@ -497,6 +497,10 @@
       }
     });
 
+    document.getElementById('btn-mobile-power')?.addEventListener('click', () => {
+      closeMobileMoreSheet();
+      document.getElementById('btn-power')?.click();
+    });
     closeBtn?.addEventListener('click', closeMobileMoreSheet);
     backdrop?.addEventListener('click', closeMobileMoreSheet);
 
