@@ -8,6 +8,7 @@ const {
   isAuthEnabled,
   isTotpEnabled,
   isAuthenticated,
+  isSameOrigin,
   verifyPassword,
   verifyTotpForLogin,
   setupTotp,
@@ -473,6 +474,17 @@ function getTrashRetentionDays() {
   return 30;
 }
 
+// Funktionen mit hohem Schadenspotenzial, die ohne Passwort für jeden im Netz offen wären.
+function getEnabledPowerFeatures() {
+  const on = (name) => String(process.env[name] || 'false').toLowerCase() === 'true';
+  const out = [];
+  if (on('ALLOW_DOCKER_CONTROL')) out.push('Docker-Steuerung & Browser-Terminal');
+  if (on('ALLOW_FILE_WRITE')) out.push('Dateien schreiben/löschen');
+  if (on('ALLOW_STORAGE_ADMIN')) out.push('Festplatten mounten/formatieren');
+  if (on('ALLOW_HOST_POWER')) out.push('Host-Neustart/Herunterfahren');
+  return out;
+}
+
 const SPEEDTEST_CHUNK = Buffer.alloc(64 * 1024, 0x5a);
 
 const server = http.createServer(async (req, res) => {
@@ -514,7 +526,9 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         authEnabled: isAuthEnabled(),
         totpEnabled: isTotpEnabled(),
-        authenticated: isAuthenticated(req)
+        authenticated: isAuthenticated(req),
+        insecureControls: !isAuthEnabled() && getEnabledPowerFeatures().length > 0,
+        enabledPowerFeatures: isAuthenticated(req) ? getEnabledPowerFeatures() : []
       });
     }
 
@@ -610,6 +624,14 @@ const server = http.createServer(async (req, res) => {
       }
 
       return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (
+      pathname.startsWith('/api/') &&
+      !['GET', 'HEAD', 'OPTIONS'].includes(req.method) &&
+      !isSameOrigin(req)
+    ) {
+      return sendJson(res, 403, { error: 'Anfrage von fremder Origin abgelehnt' });
     }
 
     if (pathname.startsWith('/api/') && !isAuthenticated(req)) {
@@ -1373,4 +1395,11 @@ server.listen(PORT, HOST, () => {
     onTrashCleanup: (days) => cleanupExpiredTrash(days, loadConfig().mediaPaths)
   });
   console.log(`Homeserver Dashboard läuft auf http://${HOST}:${PORT}`);
+  const powerFeatures = getEnabledPowerFeatures();
+  if (!isAuthEnabled() && powerFeatures.length > 0) {
+    console.warn(
+      `[SICHERHEIT] Kein Passwort gesetzt (DASHBOARD_PASSWORD), aber aktiv: ${powerFeatures.join(', ')}. ` +
+        'Jeder mit Netzwerkzugriff hat damit Vollzugriff. Bitte ein Passwort setzen.'
+    );
+  }
 });

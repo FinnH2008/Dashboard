@@ -25,6 +25,8 @@ services:
       - ALLOW_HOST_POWER=false
       # Optional: Passwortschutz für die Web-Oberfläche aktivieren (leer = kein Passwort)
       - DASHBOARD_PASSWORD=
+      # Optional: Adressen von Reverse-Proxys (kommagetrennt), deren X-Forwarded-For vertraut wird (Login-Rate-Limit)
+      - TRUST_PROXY=
       # Optional: Portainer API-Integration (alternativ unter Einstellungen im Dashboard eintragen)
       - PORTAINER_URL=
       - PORTAINER_API_KEY=

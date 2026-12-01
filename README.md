@@ -114,3 +114,10 @@ Voraussetzung: Node.js >= 20
 ```bash
 npm start
 ```
+
+## Sicherheitshinweise
+
+- **Passwort setzen:** Ohne `DASHBOARD_PASSWORD` (oder Passwort in den Einstellungen) ist alles ohne Login erreichbar. Sind dabei `ALLOW_DOCKER_CONTROL`, `ALLOW_FILE_WRITE` & Co. aktiv, warnt das Dashboard im Log und mit einem Banner.
+- **Docker-Socket:** Der gemountete `/var/run/docker.sock` entspricht Root-Zugriff auf den Host. Nur in vertrauenswürdigen Netzen betreiben, nicht direkt ins Internet stellen. Wer die Steuerung nicht braucht, setzt `ALLOW_DOCKER_CONTROL=false`.
+- **Reverse-Proxy:** `X-Forwarded-For` wird nur von Adressen in `TRUST_PROXY` akzeptiert (z. B. `TRUST_PROXY=172.17.0.1`). Ohne Angabe zählt die direkte Verbindungsadresse.
+- **Fremde Origins:** Schreibende API-Aufrufe und der Terminal-WebSocket mit abweichendem `Origin`-Header werden mit 403 abgelehnt. Bei Proxys muss `Host` oder `X-Forwarded-Host` zur aufgerufenen Adresse passen.

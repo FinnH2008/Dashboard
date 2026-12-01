@@ -35,25 +35,42 @@ const loginAttempts = new Map();
 const MAX_ATTEMPTS_WINDOW_MS = 60_000;
 const MAX_ATTEMPTS_PER_WINDOW = 10;
 
-function isTrustedProxyAddress(addr) {
-  if (String(process.env.TRUST_PROXY || '').toLowerCase() === 'true') return true;
-  const ip = String(addr || '').replace(/^::ffff:/, '');
-  return (
-    ip === '127.0.0.1' ||
-    ip === '::1' ||
-    ip.startsWith('10.') ||
-    ip.startsWith('192.168.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
-  );
+// Proxy-Header (X-Forwarded-For) werden nur von explizit vertrauten Adressen akzeptiert:
+// TRUST_PROXY="172.17.0.1,192.168.1.2" (kommagetrennt). Ohne Angabe zählt die Socket-Adresse.
+function getTrustedProxies() {
+  return String(process.env.TRUST_PROXY || '')
+    .split(',')
+    .map((v) => v.trim().replace(/^::ffff:/, ''))
+    .filter(Boolean);
 }
 
 function getClientKey(req) {
   const remote = req.socket?.remoteAddress || 'unknown';
-  if (isTrustedProxyAddress(remote)) {
+  const remoteNorm = String(remote).replace(/^::ffff:/, '');
+  if (getTrustedProxies().includes(remoteNorm)) {
     const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
     if (fwd) return fwd;
   }
   return remote;
+}
+
+// Schutz vor Cross-Site-Anfragen: Ist ein Origin-Header gesetzt, muss er zum Host passen.
+// Anfragen ohne Origin (curl, Skripte, gleiche Origin bei GET) werden nicht blockiert.
+function isSameOrigin(req) {
+  const origin = req.headers?.origin;
+  if (!origin) return true;
+  let originHost;
+  try {
+    originHost = new URL(origin).host.toLowerCase();
+  } catch {
+    return false;
+  }
+  const allowed = new Set(
+    [req.headers.host, String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()]
+      .filter(Boolean)
+      .map((h) => h.toLowerCase())
+  );
+  return allowed.has(originHost);
 }
 
 function checkLoginRateLimit(req) {
@@ -471,6 +488,8 @@ module.exports = {
   isAuthEnabled,
   isTotpEnabled,
   isAuthenticated,
+  isSameOrigin,
+  getClientKey,
   verifyPassword,
   verifyTotpForLogin,
   setupTotp,

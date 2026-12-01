@@ -81,3 +81,25 @@ test('Login-Rate-Limit sperrt nach 10 Fehlversuchen und lässt sich zurücksetze
   auth.clearLoginFailures(req);
   assert.doesNotThrow(() => auth.checkLoginRateLimit(req));
 });
+
+test('X-Forwarded-For wird nur von per TRUST_PROXY vertrauten Adressen akzeptiert', () => {
+  const viaProxy = fakeReq('192.168.1.2', { 'x-forwarded-for': '198.51.100.9' });
+  delete process.env.TRUST_PROXY;
+  assert.equal(auth.getClientKey(viaProxy), '192.168.1.2');
+  process.env.TRUST_PROXY = '192.168.1.2';
+  assert.equal(auth.getClientKey(viaProxy), '198.51.100.9');
+  // Nicht vertrauter Absender kann den Header nicht fälschen
+  assert.equal(auth.getClientKey(fakeReq('192.168.1.99', { 'x-forwarded-for': '1.1.1.1' })), '192.168.1.99');
+  delete process.env.TRUST_PROXY;
+});
+
+test('isSameOrigin vergleicht Origin mit Host', () => {
+  assert.equal(auth.isSameOrigin({ headers: { host: 'nas.local:3080' } }), true);
+  assert.equal(auth.isSameOrigin({ headers: { host: 'nas.local:3080', origin: 'http://nas.local:3080' } }), true);
+  assert.equal(auth.isSameOrigin({ headers: { host: 'nas.local:3080', origin: 'http://evil.example' } }), false);
+  assert.equal(auth.isSameOrigin({ headers: { host: 'nas.local:3080', origin: 'kaputt' } }), false);
+  assert.equal(
+    auth.isSameOrigin({ headers: { host: 'intern:3080', 'x-forwarded-host': 'dash.example.com', origin: 'https://dash.example.com' } }),
+    true
+  );
+});

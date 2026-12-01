@@ -233,6 +233,7 @@
         return false;
       }
       document.getElementById('auth-overlay').classList.add('hidden');
+      document.getElementById('security-banner')?.classList.toggle('hidden', !status.insecureControls);
       return true;
     } catch {
       return true;

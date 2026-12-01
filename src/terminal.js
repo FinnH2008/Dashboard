@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
 const { URL } = require('node:url');
-const { isAuthenticated } = require('./auth');
+const { isAuthenticated, isSameOrigin } = require('./auth');
 const { dockerJson } = require('./collectors/docker');
 
 const DOCKER_SOCKET = process.env.DOCKER_SOCKET || '/var/run/docker.sock';
@@ -219,6 +219,12 @@ function attachTerminalUpgrade(server) {
 
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (url.pathname !== '/ws/terminal') {
+      socket.destroy();
+      return;
+    }
+
+    if (!isSameOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }

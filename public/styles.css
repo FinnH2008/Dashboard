@@ -3565,3 +3565,6 @@ code {
     font-size: 12px;
   }
 }
+
+.security-banner { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--accent-amber, #f5a623); background: rgba(245, 166, 35, 0.12); font-size: 13px; line-height: 1.45; }
+.security-banner.hidden { display: none; }
