@@ -3676,3 +3676,109 @@ code {
     color: var(--accent-red, #ff453a);
   }
 }
+
+/* ==================== Mobile: Docker-Listen als Karten ==================== */
+@media (max-width: 680px) {
+  table:has(> #docker-full-tbody) thead,
+  table:has(> #overview-docker-tbody) thead {
+    display: none;
+  }
+  table:has(> #docker-full-tbody),
+  table:has(> #overview-docker-tbody),
+  #docker-full-tbody,
+  #overview-docker-tbody {
+    display: block;
+    width: 100%;
+  }
+  #docker-full-tbody tr,
+  #overview-docker-tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr;
+    align-items: center;
+    column-gap: 14px;
+    row-gap: 6px;
+    padding: 12px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #docker-full-tbody td,
+  #overview-docker-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    text-align: left;
+  }
+  #docker-full-tbody tr {
+    grid-template-areas:
+      "name name name"
+      "img img img"
+      "state cpu mem"
+      "ports ports ports"
+      "pol pol pol"
+      "act act act";
+  }
+  #docker-full-tbody td:nth-child(1) { grid-area: name; }
+  #docker-full-tbody td:nth-child(2) { grid-area: img; font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #docker-full-tbody td:nth-child(3) { grid-area: state; }
+  #docker-full-tbody td:nth-child(4) { grid-area: cpu; }
+  #docker-full-tbody td:nth-child(5) { grid-area: mem; }
+  #docker-full-tbody td:nth-child(6) { grid-area: ports; }
+  #docker-full-tbody td:nth-child(7) { grid-area: pol; }
+  #docker-full-tbody td:nth-child(7)::before { content: "Auto-Update: "; font-size: 11px; color: var(--text-muted); margin-right: 6px; }
+  #docker-full-tbody td:nth-child(8) { grid-area: act; }
+  #docker-full-tbody td:nth-child(4)::before,
+  #overview-docker-tbody td:nth-child(3)::before { content: "CPU "; font-size: 10.5px; color: var(--text-muted); }
+  #docker-full-tbody td:nth-child(5)::before,
+  #overview-docker-tbody td:nth-child(4)::before { content: "RAM "; font-size: 10.5px; color: var(--text-muted); }
+
+  #overview-docker-tbody tr {
+    grid-template-areas:
+      "name name name"
+      "state cpu mem"
+      "ports ports ports"
+      "act act act";
+  }
+  #overview-docker-tbody td:nth-child(1) { grid-area: name; }
+  #overview-docker-tbody td:nth-child(2) { grid-area: state; }
+  #overview-docker-tbody td:nth-child(3) { grid-area: cpu; }
+  #overview-docker-tbody td:nth-child(4) { grid-area: mem; }
+  #overview-docker-tbody td:nth-child(5) { grid-area: ports; }
+  #overview-docker-tbody td:nth-child(6) { grid-area: act; }
+
+  #docker-full-tbody .table-actions-row,
+  #overview-docker-tbody .table-actions-row {
+    display: flex;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  #docker-full-tbody .table-actions-row::-webkit-scrollbar,
+  #overview-docker-tbody .table-actions-row::-webkit-scrollbar {
+    display: none;
+  }
+  #docker-full-tbody .table-actions-row > *,
+  #overview-docker-tbody .table-actions-row > * {
+    flex: 0 0 auto;
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+}
+
+/* ==================== Accessibility: sichtbarer Tastatur-Fokus ==================== */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent-primary, #0a84ff);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+:where(input, select, textarea):focus-visible {
+  outline-offset: 0;
+}
+.nav-tab[aria-current="page"],
+.mobile-nav-btn[aria-current="page"] {
+  font-weight: 600;
+}

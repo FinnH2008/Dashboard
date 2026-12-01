@@ -551,6 +551,12 @@
     if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || 'Systemübersicht';
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
+      if (btn.dataset.view === viewName) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.mobile-nav-btn[data-view]').forEach((btn) => {
+      if (btn.dataset.view === viewName) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
     const primaryMobileViews = new Set(['overview', 'files', 'docker', 'host']);
     document.querySelectorAll('.mobile-nav-btn[data-view]').forEach((btn) => {
@@ -603,12 +609,45 @@
     }
   }
 
+  // Fokus-Management für Dialoge: Fokus ins Modal, Tab bleibt darin, beim Schließen zurück zum Auslöser.
+  const modalReturnFocus = new Map();
+  const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
   function openModal(id) {
-    document.getElementById(id).classList.remove('hidden');
+    const modal = document.getElementById(id);
+    if (modal.classList.contains('hidden') && document.activeElement instanceof HTMLElement) {
+      modalReturnFocus.set(id, document.activeElement);
+    }
+    modal.classList.remove('hidden');
+    setTimeout(() => {
+      if (modal.contains(document.activeElement)) return;
+      const target = modal.querySelector('[autofocus]') || modal.querySelector(FOCUSABLE_SELECTOR);
+      target?.focus();
+    }, 30);
   }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const open = [...document.querySelectorAll('.modal-backdrop:not(.hidden)')].pop();
+    if (!open) return;
+    const items = [...open.querySelectorAll(FOCUSABLE_SELECTOR)].filter((el) => el.offsetParent !== null);
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !open.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !open.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
 
   function closeModal(id) {
     document.getElementById(id).classList.add('hidden');
+    const returnEl = modalReturnFocus.get(id);
+    modalReturnFocus.delete(id);
+    if (returnEl && document.contains(returnEl)) returnEl.focus();
     if (id === 'modal-preview') {
       document.getElementById('media-preview-stage').innerHTML = '';
       document.getElementById('preview-video-controls')?.classList.add('hidden');
@@ -758,6 +797,26 @@
       }
     }, 2000);
   }
+
+  // Reine Icon-Buttons ohne Text bekommen ihren Namen aus title bzw. dem zugehörigen Kontext.
+  function labelIconButtons(root = document) {
+    root.querySelectorAll('button:not([aria-label]), a.btn-secondary:not([aria-label])').forEach((el) => {
+      if (el.textContent.trim().length > 0) return;
+      const name = el.getAttribute('title') || el.dataset.fileName || el.dataset.cname || '';
+      if (name) {
+        const prefix = el.hasAttribute('data-delete-file') ? 'In den Papierkorb: ' : '';
+        el.setAttribute('aria-label', prefix + name);
+      }
+    });
+  }
+
+  let a11yTimer = null;
+  new MutationObserver(() => {
+    clearTimeout(a11yTimer);
+    a11yTimer = setTimeout(() => labelIconButtons(), 150);
+  }).observe(document.body, { childList: true, subtree: true });
+  labelIconButtons();
+  document.querySelectorAll('.nav-tab.active, .mobile-nav-btn.active').forEach((el) => el.setAttribute('aria-current', 'page'));
 
   // Hintergrund-Tab: Stream und Polling beenden, beim Zurückkehren neu verbinden.
   function suspendLiveUpdates() {
