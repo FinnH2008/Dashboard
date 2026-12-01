@@ -759,6 +759,41 @@
     }, 2000);
   }
 
+  // Hintergrund-Tab: Stream und Polling beenden, beim Zurückkehren neu verbinden.
+  function suspendLiveUpdates() {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    if (state.watchdogTimer) {
+      clearInterval(state.watchdogTimer);
+      state.watchdogTimer = null;
+    }
+    stopPollingFallback();
+    stopHostPolling();
+    state.suspendedByVisibility = true;
+  }
+
+  function resumeLiveUpdates() {
+    if (!state.suspendedByVisibility) return;
+    state.suspendedByVisibility = false;
+    if (state.paused) return;
+    connectStream();
+    if (state.activeView === 'host') {
+      loadHostStatus();
+      state.hostPollTimer = setInterval(() => {
+        if (!state.paused && state.activeView === 'host') loadHostStatus();
+      }, 8000);
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    // Nur nach erfolgreichem Login aktiv (connectStream wurde dann schon einmal gestartet)
+    if (!state.eventSource && !state.suspendedByVisibility) return;
+    if (document.hidden) suspendLiveUpdates();
+    else resumeLiveUpdates();
+  });
+
   function handleSnapshot(data) {
     if (!data || !data.system) return;
     state.snapshot = data;

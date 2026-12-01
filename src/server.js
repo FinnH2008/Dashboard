@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const { URL } = require('node:url');
 
 const {
@@ -120,6 +122,7 @@ const {
   sendTestNotification,
   evaluateSystemNotifications
 } = require('./collectors/notifications');
+const { cached, invalidate } = require('./cache');
 const { collectHostAndNetworkStatus, savePingTargets, loadHostCacheSnapshot } = require('./collectors/host');
 const { loadSslTargets, saveSslTargets, checkAllSslTargets } = require('./collectors/ssl');
 const { loadConfig, getPublicConfig, saveConfig } = require('./store/services');
@@ -352,7 +355,35 @@ function safeDecodeParam(value) {
   }
 }
 
-function serveStatic(reqPath, res, method = 'GET') {
+const staticCache = new Map();
+
+// Versions-Hash aus dem Inhalt der Frontend-Dateien: ersetzt das manuelle ?v=NN in index.html/sw.js
+let assetVersionCache = { key: '', value: '0' };
+function getAssetVersion() {
+  const files = ['app.js', 'styles.css', 'qr.js', 'icons.js', 'index.html'];
+  let key = '';
+  for (const f of files) {
+    try {
+      const st = fs.statSync(path.join(PUBLIC_DIR, f));
+      key += `${f}:${st.mtimeMs}:${st.size};`;
+    } catch {
+      key += `${f}:-;`;
+    }
+  }
+  if (key !== assetVersionCache.key) {
+    assetVersionCache = { key, value: crypto.createHash('sha1').update(key).digest('hex').slice(0, 8) };
+  }
+  return assetVersionCache.value;
+}
+
+function applyAssetVersion(text, isServiceWorker) {
+  const v = getAssetVersion();
+  let out = text.replace(/\?v=[0-9a-f]+/g, `?v=${v}`);
+  if (isServiceWorker) out = out.replace(/homeserver-shell-v[0-9a-z]+/, `homeserver-shell-${v}`);
+  return out;
+}
+
+function serveStatic(reqPath, res, method = 'GET', reqHeaders = {}) {
   let cleanPath = reqPath === '/' ? '/index.html' : reqPath;
   cleanPath = path.posix.normalize(cleanPath).replace(/^(\.\.(\/|\\|$))+/, '');
   const fullPath = path.join(PUBLIC_DIR, cleanPath);
@@ -363,20 +394,58 @@ function serveStatic(reqPath, res, method = 'GET') {
     return;
   }
 
-  fs.readFile(fullPath, (err, content) => {
-    if (err) {
+  fs.stat(fullPath, (statErr, stat) => {
+    if (statErr || !stat.isFile()) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
       res.end('Not found');
       return;
     }
     const ext = path.extname(fullPath).toLowerCase();
     const isCodeAsset = ext === '.html' || ext === '.js' || ext === '.css';
-    res.writeHead(200, {
-      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': isCodeAsset ? 'no-cache, must-revalidate' : 'public, max-age=3600',
-      ...SECURITY_HEADERS
+    const cacheKey = `${fullPath}:${stat.mtimeMs}:${stat.size}`;
+    let variant = staticCache.get(cacheKey);
+    const respond = (v) => {
+      const acceptsGzip = /\bgzip\b/.test(String(reqHeaders['accept-encoding'] || ''));
+      const useGzip = acceptsGzip && v.gzip;
+      const headers = {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': isCodeAsset ? 'no-cache, must-revalidate' : 'public, max-age=3600',
+        ETag: v.etag,
+        Vary: 'Accept-Encoding',
+        ...SECURITY_HEADERS
+      };
+      if (String(reqHeaders['if-none-match'] || '') === v.etag) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      const body = useGzip ? v.gzip : v.raw;
+      if (useGzip) headers['Content-Encoding'] = 'gzip';
+      headers['Content-Length'] = body.length;
+      res.writeHead(200, headers);
+      res.end(method === 'HEAD' ? undefined : body);
+    };
+    if (variant) return respond(variant);
+    fs.readFile(fullPath, (err, content) => {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
+        res.end('Not found');
+        return;
+      }
+      let raw = content;
+      if (cleanPath === '/index.html' || cleanPath === '/sw.js') {
+        raw = Buffer.from(applyAssetVersion(content.toString('utf8'), cleanPath === '/sw.js'), 'utf8');
+      }
+      const compressible = ['.html', '.js', '.css', '.json', '.svg', '.webmanifest'].includes(ext) && raw.length > 1024;
+      variant = {
+        raw,
+        gzip: compressible ? zlib.gzipSync(raw, { level: 6 }) : null,
+        etag: `"${crypto.createHash('sha1').update(raw).digest('hex').slice(0, 20)}"`
+      };
+      if (staticCache.size > 100) staticCache.clear();
+      staticCache.set(cacheKey, variant);
+      respond(variant);
     });
-    res.end(method === 'HEAD' ? undefined : content);
   });
 }
 
@@ -698,14 +767,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/host/status') {
-      const docker = await collectDockerContainers();
-      const status = await collectHostAndNetworkStatus(docker.containers || []);
+      const status = await cached('host-status', 4000, async () => {
+        const docker = await collectDockerContainers();
+        return collectHostAndNetworkStatus(docker.containers || []);
+      });
       return sendJson(res, 200, status);
     }
 
     if (req.method === 'POST' && pathname === '/api/host/ping-targets') {
       const body = await readJsonBody(req);
       savePingTargets(body.targets || []);
+      invalidate('host-status');
       const docker = await collectDockerContainers();
       const status = await collectHostAndNetworkStatus(docker.containers || []);
       return sendJson(res, 200, status);
@@ -735,7 +807,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/snapshot') {
-      const snapshot = await buildSnapshot(false);
+      // Mehrere Polling-Clients teilen sich einen Aufbau pro ~Sekunde
+      const snapshot = await cached('snapshot', 700, () => buildSnapshot(false));
       return sendJson(res, 200, snapshot);
     }
 
@@ -1333,7 +1406,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' || req.method === 'HEAD') {
-      return serveStatic(pathname, res, req.method);
+      return serveStatic(pathname, res, req.method, req.headers);
     }
 
     sendJson(res, 405, { error: 'Method not allowed' });
