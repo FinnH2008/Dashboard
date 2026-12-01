@@ -5,6 +5,8 @@ const SHELL_ASSETS = [
   '/styles.css?v=13',
   '/qr.js?v=13',
   '/app.js?v=13',
+  '/js/core/dom.js',
+  '/js/core/format.js',
   '/icons.js?v=13',
   '/manifest.webmanifest',
   '/icon.svg',

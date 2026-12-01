@@ -1,6 +1,7 @@
 // Syntaxprüfung aller JS-Dateien (src, public, test, scripts) ohne zusätzliche Abhängigkeiten.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 function walk(dir, out = []) {
@@ -18,7 +19,13 @@ for (const dir of ['src', 'public', 'test', 'scripts']) {
   if (!fs.existsSync(abs)) continue;
   for (const file of walk(abs)) {
     try {
-      execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' });
+      let target = file;
+      // ES-Module (import/export) werden über eine temporäre .mjs-Kopie geprüft
+      if (/^\s*(import|export)\s/m.test(fs.readFileSync(file, 'utf8'))) {
+        target = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'syn-')), 'check.mjs');
+        fs.copyFileSync(file, target);
+      }
+      execFileSync(process.execPath, ['--check', target], { stdio: 'pipe' });
     } catch (err) {
       failed += 1;
       console.error(`Syntaxfehler in ${path.relative(process.cwd(), file)}\n${err.stderr}`);

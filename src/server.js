@@ -358,9 +358,23 @@ function safeDecodeParam(value) {
 const staticCache = new Map();
 
 // Versions-Hash aus dem Inhalt der Frontend-Dateien: ersetzt das manuelle ?v=NN in index.html/sw.js
+function listModuleFiles(dir = 'js') {
+  const out = [];
+  try {
+    for (const e of fs.readdirSync(path.join(PUBLIC_DIR, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${e.name}`;
+      if (e.isDirectory()) out.push(...listModuleFiles(rel));
+      else if (e.name.endsWith('.js')) out.push(rel);
+    }
+  } catch {
+    // kein js-Ordner vorhanden
+  }
+  return out;
+}
+
 let assetVersionCache = { key: '', value: '0' };
 function getAssetVersion() {
-  const files = ['app.js', 'styles.css', 'qr.js', 'icons.js', 'index.html'];
+  const files = ['app.js', 'styles.css', 'qr.js', 'icons.js', 'index.html', ...listModuleFiles()];
   let key = '';
   for (const f of files) {
     try {
