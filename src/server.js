@@ -330,12 +330,16 @@ function renderPublicSharePage(share, unlocked, errorMsg = '') {
 </head>
 <body>
   <main class="card">
-    <h1>${share.isDirectory ? '📁' : '📄'} ${safeName}</h1>
+    <h1>${share.isDirectory ? SHARE_ICON_FOLDER : SHARE_ICON_FILE} ${safeName}</h1>
     ${bodyHtml}
   </main>
 </body>
 </html>`;
 }
+
+const SHARE_ICON_ATTRS = 'xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-0.15em"';
+const SHARE_ICON_FOLDER = `<svg ${SHARE_ICON_ATTRS}><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>`;
+const SHARE_ICON_FILE = `<svg ${SHARE_ICON_ATTRS}><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M14 3v5h5"/></svg>`;
 
 function safeDecodeParam(value) {
   try {

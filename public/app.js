@@ -1464,7 +1464,7 @@
               <div class="disk-badges">
                 <span class="tag">${escapeHtml(disk.diskType)}</span>
                 <span class="tag ${healthTagClass}">${escapeHtml(disk.smartStatus)}</span>
-                ${disk.powerState === 'standby' ? '<span class="tag">Standby 💤</span>' : disk.powerState === 'active' ? '<span class="tag tag-ok">Aktiv</span>' : ''}
+                ${disk.powerState === 'standby' ? '<span class="tag">Standby ' + svgIcon('sleep') + '</span>' : disk.powerState === 'active' ? '<span class="tag tag-ok">Aktiv</span>' : ''}
               </div>
             </div>
 
@@ -2256,7 +2256,7 @@
         return `
           <tr>
             <td>
-              <div style="font-weight:600;">${s.isDirectory ? '📁' : '📄'} ${escapeHtml(s.name)}</div>
+              <div style="font-weight:600;">${svgIcon(s.isDirectory ? 'folder' : 'file')} ${escapeHtml(s.name)}</div>
               <div class="mono" style="font-size:11px;color:var(--text-muted);">${escapeHtml(s.targetPath)}</div>
             </td>
             <td><span class="tag ${s.hasPassword ? 'tag-ok' : ''}">${s.hasPassword ? 'Passwort' : 'Öffentlich'}</span></td>
@@ -2373,7 +2373,7 @@
             <td><input type="checkbox" class="trash-select-cb" data-trash-key="${escapeHtml(item.trashKey)}" ${checked} /></td>
             <td>
               <span style="display:inline-flex;align-items:center;gap:6px;font-weight:500;">
-                <span>${item.isDirectory ? '📁' : '📄'}</span>
+                <span>${svgIcon(item.isDirectory ? 'folder' : 'file')}</span>
                 <span>${escapeHtml(item.name)}</span>
               </span>
             </td>
@@ -2415,14 +2415,9 @@
   }
 
   function fileIconEmoji(item) {
-    if (item.isDirectory) return '📁';
-    if (item.kind === 'image') return '🖼️';
-    if (item.kind === 'video') return '🎬';
-    if (item.kind === 'audio') return '🎵';
-    if (item.kind === 'pdf') return '📕';
-    if (item.kind === 'text') return '📝';
-    if (item.kind === 'archive') return '📦';
-    return '📄';
+    if (item.isDirectory) return svgIcon('folder');
+    var map = { image: 'image', video: 'video', audio: 'audio', pdf: 'pdf', text: 'text', archive: 'archive' };
+    return svgIcon(map[item.kind] || 'file');
   }
 
   function renderFilesView() {
@@ -2555,7 +2550,7 @@
         const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
         const showCheckbox = isGlobalMode || listing.currentPath !== '/';
         const thumb = item.isDirectory
-          ? '📁'
+          ? svgIcon('folder')
           : item.kind === 'image' || item.kind === 'video'
           ? `<img src="${escapeHtml(thumbUrl)}" data-thumb-kind="${escapeHtml(item.kind)}" data-fallback-src="${item.kind === 'image' ? escapeHtml(rawUrl) : ''}" loading="lazy" alt="${escapeHtml(item.name)}" />`
           : fileIconEmoji(item);
@@ -2579,7 +2574,7 @@
               <a class="btn-secondary btn-xs" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;" title="${item.isDirectory ? 'Als ZIP herunterladen' : 'Herunterladen'}">${item.isDirectory ? 'ZIP' : 'Laden'}</a>
               ${showCheckbox ? `<button type="button" class="btn-secondary btn-xs" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}" title="Freigabe-Link erstellen">Teilen</button>` : ''}
               ${canWrite ? `<button type="button" class="btn-secondary btn-xs" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
-              <button type="button" class="btn-danger-ghost btn-xs" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">🗑️</button>` : ''}
+              <button type="button" class="btn-danger-ghost btn-xs" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">${svgIcon('trash')}</button>` : ''}
             </div>
           </div>
         `;
@@ -2621,13 +2616,13 @@
 
       const rows = [];
       if (data.parentPath !== null) {
-        rows.push(`<button type="button" class="cm-dir-btn mono" data-cm-browse="${escapeHtml(data.parentPath)}">⬆️ .. (Ebene nach oben)</button>`);
+        rows.push(`<button type="button" class="cm-dir-btn mono" data-cm-browse="${escapeHtml(data.parentPath)}">${svgIcon('up')} .. (Ebene nach oben)</button>`);
       }
       if (!data.dirs || data.dirs.length === 0) {
         rows.push(`<p class="muted-text" style="padding:6px 10px;">Keine Unterordner vorhanden.</p>`);
       } else {
         data.dirs.forEach((d) => {
-          rows.push(`<button type="button" class="cm-dir-btn" data-cm-browse="${escapeHtml(d.path)}">📁 ${escapeHtml(d.name)}</button>`);
+          rows.push(`<button type="button" class="cm-dir-btn" data-cm-browse="${escapeHtml(d.path)}">${svgIcon('folder')} ${escapeHtml(d.name)}</button>`);
         });
       }
       listEl.innerHTML = rows.join('');
@@ -3405,7 +3400,7 @@
         : dirs
             .map((d) => `
               <tr>
-                <td><strong>📁 ${escapeHtml(d.name)}</strong></td>
+                <td><strong>${svgIcon('folder')} ${escapeHtml(d.name)}</strong></td>
                 <td class="mono" style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(d.path)}</td>
                 <td class="num mono">${formatNumber(d.fileCount)}</td>
                 <td class="num mono"><strong>${formatBytesDecimal(d.totalBytes)}</strong></td>
@@ -3424,7 +3419,7 @@
         : topFiles
             .map((f) => `
               <tr>
-                <td><strong>📄 ${escapeHtml(f.name)}</strong></td>
+                <td><strong>${svgIcon('file')} ${escapeHtml(f.name)}</strong></td>
                 <td class="mono" style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(f.path)}</td>
                 <td class="num mono"><strong>${formatBytesDecimal(f.sizeBytes)}</strong></td>
                 <td class="num">
@@ -3518,7 +3513,7 @@
         const containerCards = containers.map((c) => `
           <div class="vpn-iface-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <strong>🐳 ${escapeHtml(c.name)}</strong>
+              <strong>${svgIcon('docker')} ${escapeHtml(c.name)}</strong>
               <span class="tag tag-ok">VPN Container</span>
             </div>
             <div class="mono" style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(c.image)}</div>
@@ -4298,9 +4293,8 @@
           img.src = fallback;
           return;
         }
-        const emoji = img.dataset.thumbKind === 'video' ? '🎬' : '🖼️';
         const span = document.createElement('span');
-        span.textContent = emoji;
+        span.innerHTML = svgIcon(img.dataset.thumbKind === 'video' ? 'video' : 'image');
         img.replaceWith(span);
       },
       true
