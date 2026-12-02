@@ -703,6 +703,81 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
   };
 }
 
+function diagnosePowerSensors() {
+  const result = { powercap: [], hwmon: [], powerSupply: [] };
+  const tryRead = (file) => {
+    try {
+      return { ok: true, value: fs.readFileSync(file, 'utf8').trim() };
+    } catch (err) {
+      return { ok: false, error: err.code || err.message };
+    }
+  };
+
+  for (const root of ['/host/sys/class/powercap', '/sys/class/powercap']) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const name of fs.readdirSync(root)) {
+        if (!/^(intel-rapl|intel-rapl-mmio|amd-rapl):/.test(name)) continue;
+        const dir = path.join(root, name);
+        const zoneName = readSysText(path.join(dir, 'name')) || name;
+        const e = tryRead(path.join(dir, 'energy_uj'));
+        result.powercap.push({
+          zone: name,
+          name: zoneName,
+          readable: e.ok,
+          energyUj: e.ok ? Number(e.value) : null,
+          error: e.ok ? null : e.error
+        });
+      }
+    } catch {}
+    break;
+  }
+
+  for (const root of ['/host/sys/class/hwmon', '/sys/class/hwmon']) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const d of fs.readdirSync(root)) {
+        const dir = path.join(root, d);
+        const chip = readSysText(path.join(dir, 'name')) || d;
+        const files = fs.readdirSync(dir).filter((f) => /^power\d+_(input|average)$/.test(f));
+        for (const f of files) {
+          const v = tryRead(path.join(dir, f));
+          result.hwmon.push({
+            chip,
+            sensor: f,
+            watts: v.ok ? Math.round((Number(v.value) / 1_000_000) * 100) / 100 : null,
+            error: v.ok ? null : v.error
+          });
+        }
+      }
+    } catch {}
+    break;
+  }
+
+  for (const root of ['/host/sys/class/power_supply', '/sys/class/power_supply']) {
+    if (!fs.existsSync(root)) continue;
+    try {
+      for (const d of fs.readdirSync(root)) {
+        const dir = path.join(root, d);
+        const type = readSysText(path.join(dir, 'type')) || '?';
+        const status = readSysText(path.join(dir, 'status')) || '—';
+        const pNow = readSysNumber(path.join(dir, 'power_now'));
+        const cNow = readSysNumber(path.join(dir, 'current_now'));
+        const vNow = readSysNumber(path.join(dir, 'voltage_now'));
+        result.powerSupply.push({
+          device: d,
+          type,
+          status,
+          powerNowWatts: pNow !== null ? Math.round((pNow / 1_000_000) * 100) / 100 : null,
+          calcWatts: cNow !== null && vNow !== null ? Math.round(((cNow * vNow) / 1e12) * 100) / 100 : null
+        });
+      }
+    } catch {}
+    break;
+  }
+  return result;
+}
+
 function collectSystemMetrics(customServerName, powerConfig = null) {
   const cpuInfo = os.cpus();
   const cpuModel = (cpuInfo[0] && cpuInfo[0].model ? cpuInfo[0].model : 'Linux CPU')
