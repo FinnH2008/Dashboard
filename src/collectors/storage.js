@@ -1390,4 +1390,6 @@ module.exports = {
   getDriveBenchmarkStatus,
   loadDriveBenchmarkHistory,
   extractLifetimeMetrics
+,
+  parseSmartAttributeStatus
 };

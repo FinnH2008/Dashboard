@@ -951,6 +951,7 @@
             </div>
             <div class="tm-summary-badges mono" id="host-tm-summary"></div>
           </div>
+          <div class="tm-peaks-strip hidden" id="host-tm-peaks"></div>
           <div class="tm-toolbar">
             <input type="search" class="input-sm" id="host-tm-search" placeholder="Prozess, PID, Benutzer oder Befehl suchen…" />
             <select class="input-sm" id="host-tm-state" aria-label="Prozess-Status filtern">
@@ -2408,9 +2409,27 @@
           <p class="panel-subtitle mono" id="modal-logs-subtitle"></p>
         </div>
         <div class="modal-header-actions">
+          <button class="btn-secondary btn-sm" id="btn-download-logs" title="Log als Textdatei speichern">Download</button>
           <button class="btn-secondary btn-sm" id="btn-refresh-logs">Aktualisieren</button>
           <button class="modal-close" data-close-modal="modal-logs" aria-label="Schließen">&times;</button>
         </div>
+      </div>
+      <div class="logs-toolbar">
+        <input type="search" class="input-sm" id="logs-filter-input" placeholder="Im Log filtern (z. B. error, timeout, 500)…" />
+        <select class="input-sm" id="logs-level-select" aria-label="Log-Level filtern">
+          <option value="">Alle Level</option>
+          <option value="error">Nur ERROR / FATAL</option>
+          <option value="warn">WARN &amp; ERROR</option>
+        </select>
+        <select class="input-sm" id="logs-tail-select" aria-label="Zeilenanzahl">
+          <option value="120">120 Zeilen</option>
+          <option value="300" selected>300 Zeilen</option>
+          <option value="1000">1000 Zeilen</option>
+        </select>
+        <label class="tm-auto-label">
+          <input type="checkbox" id="logs-follow-check" checked />
+          <span>Live (2s)</span>
+        </label>
       </div>
       <pre class="logs-viewer mono" id="logs-content">Lade Logs…</pre>
     </div>

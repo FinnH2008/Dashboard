@@ -174,8 +174,44 @@ function getUidUserMap() {
   return map;
 }
 
+
+const processPeaks = new Map();
+const PEAK_WINDOW_MS = 60 * 60 * 1000;
+
+function recordProcessPeaks(processes) {
+  const now = Date.now();
+  for (const [k, v] of processPeaks.entries()) {
+    if (now - v.ts > PEAK_WINDOW_MS) processPeaks.delete(k);
+  }
+  for (const p of processes) {
+    if ((p.cpuPercent || 0) < 1 && (p.rssBytes || 0) < 20 * 1024 * 1024) continue;
+    const key = p.name;
+    const cur = processPeaks.get(key);
+    const score = (p.cpuPercent || 0) * 10 + (p.rssBytes || 0) / (1024 * 1024);
+    const curScore = cur ? cur.peakCpu * 10 + cur.peakRss / (1024 * 1024) : -1;
+    if (!cur || score > curScore) {
+      processPeaks.set(key, {
+        name: p.name,
+        pid: p.pid,
+        peakCpu: Math.max(cur?.peakCpu || 0, p.cpuPercent || 0),
+        peakRss: Math.max(cur?.peakRss || 0, p.rssBytes || 0),
+        ts: now,
+        at: new Date(now).toISOString(),
+        command: p.command
+      });
+    } else {
+      cur.peakCpu = Math.max(cur.peakCpu, p.cpuPercent || 0);
+      cur.peakRss = Math.max(cur.peakRss, p.rssBytes || 0);
+    }
+  }
+  return [...processPeaks.values()]
+    .sort((a, b) => (b.peakCpu - a.peakCpu) || (b.peakRss - a.peakRss))
+    .slice(0, 6);
+}
+
 async function collectHostProcessesDetailed({ limit = 120, sort = 'cpu', dir = 'desc', query = '', stateFilter = '' } = {}) {
   const all = await collectHostProcesses(500);
+  const peaks = recordProcessPeaks(all);
   const uidMap = getUidUserMap();
   const summary = { total: all.length, running: 0, sleeping: 0, zombie: 0, threads: 0 };
   for (const p of all) {
@@ -215,6 +251,7 @@ async function collectHostProcessesDetailed({ limit = 120, sort = 'cpu', dir = '
     canSignal: String(process.env.ALLOW_HOST_POWER || 'false').toLowerCase() === 'true' ||
       String(process.env.ALLOW_DOCKER_CONTROL || 'false').toLowerCase() === 'true',
     summary,
+    peaks,
     processes: filtered.slice(0, Math.max(10, Math.min(300, Number(limit) || 120)))
   };
 }
@@ -774,4 +811,7 @@ module.exports = {
   loadHostCacheSnapshot,
   collectHostProcessesDetailed,
   signalHostProcess
+,
+  decodeHexIpv4,
+  decodeHexIpv6
 };

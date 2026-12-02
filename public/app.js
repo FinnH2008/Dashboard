@@ -584,6 +584,7 @@ import {
       document.getElementById('preview-video-controls')?.classList.add('hidden');
       state.activePreview = null;
     }
+    if (id === 'modal-logs') stopLogFollow();
     if (id === 'modal-terminal' && state.termSocket) {
       state.termSocket.close();
       state.termSocket = null;
@@ -941,6 +942,36 @@ import {
       scheduleGlobalFileSearch(raw);
     }
 
+    const quickActions = [
+      {
+        type: 'Aktion',
+        label: 'Taskmanager (Prozesse)',
+        sub: 'Host-Prozesse durchsuchen, sortieren & beenden',
+        keys: 'taskmanager prozesse cpu ram kill pid',
+        action: () => {
+          closeModal('modal-search');
+          switchView('host');
+          setTimeout(() => document.getElementById('host-taskmanager-card')?.scrollIntoView({ behavior: 'smooth' }), 120);
+        }
+      },
+      {
+        type: 'Aktion',
+        label: 'Papierkorb öffnen',
+        sub: 'Gelöschte Dateien wiederherstellen oder endgültig löschen',
+        keys: 'papierkorb trash gelöscht',
+        action: () => {
+          closeModal('modal-search');
+          state.filesTrashMode = true;
+          switchView('files');
+        }
+      }
+    ];
+    quickActions.forEach((qa) => {
+      if (!q || qa.label.toLowerCase().includes(q) || qa.keys.includes(q)) {
+        results.push(qa);
+      }
+    });
+
     if (data) {
       (data.config?.services || []).forEach((s) => {
         if (!q || s.name.toLowerCase().includes(q) || (s.category || '').toLowerCase().includes(q)) {
@@ -963,6 +994,14 @@ import {
             sub: `${c.state} · ${c.image}`,
             action: () => { switchView('docker'); closeModal('modal-search'); }
           });
+          if (q.length >= 2) {
+            results.push({
+              type: 'Aktion',
+              label: `Logs öffnen: ${c.name}`,
+              sub: 'Live-Log-Viewer',
+              action: () => { closeModal('modal-search'); loadContainerLogs(c.id, c.name); }
+            });
+          }
         }
       });
       (data.storage?.disks || []).forEach((d) => {
@@ -3557,6 +3596,20 @@ import {
         `<span class="tag">${sm.threads} Threads</span>` +
         (sm.zombie > 0 ? `<span class="tag tag-crit">${sm.zombie} Zombie</span>` : '');
     }
+    const peaksEl = document.getElementById('host-tm-peaks');
+    if (peaksEl) {
+      const peaks = data.peaks || [];
+      if (peaks.length === 0) {
+        peaksEl.classList.add('hidden');
+      } else {
+        peaksEl.classList.remove('hidden');
+        peaksEl.innerHTML =
+          '<span class="muted-text" style="font-weight:600;">Spitzen (1h):</span> ' +
+          peaks
+            .map((pk) => `<span class="tag mono" title="${escapeHtml(pk.command || pk.name)} (${formatTimeShort(pk.at)})">${escapeHtml(pk.name)} · ${pk.peakCpu.toFixed(0)}% CPU · ${formatBytesBinary(pk.peakRss)}</span>`)
+            .join('');
+      }
+    }
     const procBody = document.getElementById('host-processes-tbody');
     if (!procBody) return;
     const procs = data.processes || [];
@@ -4264,21 +4317,85 @@ import {
     }
   }
 
+  let logFollowTimer = null;
+  let activeLogRawText = '';
+  let activeLogName = 'container';
+
+  function stopLogFollow() {
+    if (logFollowTimer) {
+      clearInterval(logFollowTimer);
+      logFollowTimer = null;
+    }
+  }
+
+  function renderLogLines() {
+    const box = document.getElementById('logs-content');
+    if (!box) return;
+    const raw = activeLogRawText || '';
+    if (!raw) {
+      box.textContent = '(Keine Log-Ausgabe vorhanden)';
+      return;
+    }
+    const q = (document.getElementById('logs-filter-input')?.value || '').trim().toLowerCase();
+    const lvl = document.getElementById('logs-level-select')?.value || '';
+    const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+
+    const lines = raw.split('\n');
+    const out = [];
+    for (const line of lines) {
+      if (!line) continue;
+      const lower = line.toLowerCase();
+      const isErr = /\b(error|err|fatal|panic|exception|crit)\b/.test(lower);
+      const isWarn = !isErr && /\b(warn|warning)\b/.test(lower);
+      if (lvl === 'error' && !isErr) continue;
+      if (lvl === 'warn' && !isErr && !isWarn) continue;
+      if (q && !lower.includes(q)) continue;
+
+      const tsMatch = line.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)\s+(.*)$/);
+      const formatted = tsMatch
+        ? `<span class="log-ts">${escapeHtml(tsMatch[1])}</span> ${escapeHtml(tsMatch[2])}`
+        : escapeHtml(line);
+      const cls = isErr ? 'log-line log-line-err' : isWarn ? 'log-line log-line-warn' : 'log-line';
+      out.push(`<span class="${cls}">${formatted}</span>`);
+    }
+    box.innerHTML = out.length > 0 ? out.join('') : '<span class="muted-text">(Keine passenden Log-Zeilen)</span>';
+    if (wasAtBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  async function fetchContainerLogsOnce(id, showLoading = false) {
+    const tail = Number(document.getElementById('logs-tail-select')?.value || 300);
+    if (showLoading) {
+      const box = document.getElementById('logs-content');
+      if (box) box.textContent = 'Lade Logs…';
+    }
+    try {
+      const res = await fetch(`/api/docker/${encodeURIComponent(id)}/logs?tail=${tail}`, { cache: 'no-store' });
+      const payload = await res.json();
+      activeLogRawText = payload.logs || '';
+      renderLogLines();
+    } catch (err) {
+      const box = document.getElementById('logs-content');
+      if (box && showLoading) box.textContent = `Fehler beim Laden: ${err.message}`;
+    }
+  }
+
   async function loadContainerLogs(id, name) {
     state.activeLogContainerId = id;
-    document.getElementById('modal-logs-title').textContent = `Logs: ${name || id}`;
+    activeLogName = name || id;
+    document.getElementById('modal-logs-title').textContent = `Logs: ${activeLogName}`;
     document.getElementById('modal-logs-subtitle').textContent = `Container-ID: ${id}`;
-    document.getElementById('logs-content').textContent = 'Lade Logs…';
     openModal('modal-logs');
-
-    try {
-      const res = await fetch(`/api/docker/${encodeURIComponent(id)}/logs?tail=120`);
-      const payload = await res.json();
-      const box = document.getElementById('logs-content');
-      box.textContent = payload.logs || '(Keine Log-Ausgabe vorhanden)';
-      box.scrollTop = box.scrollHeight;
-    } catch (err) {
-      document.getElementById('logs-content').textContent = `Fehler beim Laden: ${err.message}`;
+    await fetchContainerLogsOnce(id, true);
+    stopLogFollow();
+    if (document.getElementById('logs-follow-check')?.checked) {
+      logFollowTimer = setInterval(() => {
+        if (!document.getElementById('modal-logs')?.classList.contains('hidden') &&
+            document.getElementById('logs-follow-check')?.checked &&
+            !document.hidden &&
+            state.activeLogContainerId === id) {
+          fetchContainerLogsOnce(id, false);
+        }
+      }, 2000);
     }
   }
 
@@ -6288,6 +6405,23 @@ import {
       }
     });
 
+    document.getElementById('logs-filter-input')?.addEventListener('input', () => renderLogLines());
+    document.getElementById('logs-level-select')?.addEventListener('change', () => renderLogLines());
+    document.getElementById('logs-tail-select')?.addEventListener('change', () => {
+      if (state.activeLogContainerId) fetchContainerLogsOnce(state.activeLogContainerId, true);
+    });
+    document.getElementById('logs-follow-check')?.addEventListener('change', (e) => {
+      if (!e.target.checked) stopLogFollow();
+      else if (state.activeLogContainerId) loadContainerLogs(state.activeLogContainerId, activeLogName);
+    });
+    document.getElementById('btn-download-logs')?.addEventListener('click', () => {
+      const blob = new Blob([activeLogRawText || ''], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${String(activeLogName || 'container').replace(/[^a-zA-Z0-9._-]+/g, '_')}.log`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    });
     document.getElementById('btn-refresh-logs').addEventListener('click', () => {
       if (state.activeLogContainerId) loadContainerLogs(state.activeLogContainerId);
     });

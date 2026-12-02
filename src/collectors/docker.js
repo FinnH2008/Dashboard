@@ -1131,4 +1131,7 @@ module.exports = {
   loadAutoUpdateConfig,
   saveAutoUpdateConfig,
   runAutoUpdatePass
+,
+  parseImageRef,
+  parseWwwAuthenticate
 };

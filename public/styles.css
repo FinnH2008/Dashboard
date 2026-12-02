@@ -3867,3 +3867,109 @@ table:has(> #docker-full-tbody) td {
 #host-processes-tbody td.num {
   white-space: nowrap;
 }
+
+/* ==================== Live-Log-Viewer & Prozess-Spitzen ==================== */
+.logs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.logs-toolbar #logs-filter-input {
+  flex: 1 1 200px;
+  min-width: 150px;
+}
+.log-line {
+  display: block;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.log-line-err {
+  background: rgba(255, 69, 58, 0.14);
+  color: #ff8a80;
+}
+.log-line-warn {
+  background: rgba(255, 159, 10, 0.12);
+  color: #ffd180;
+}
+.log-ts {
+  color: var(--text-muted);
+}
+.tm-peaks-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+/* ==================== Mobile: Taskmanager & Ports als Karten ==================== */
+@media (max-width: 680px) {
+  table:has(> #host-processes-tbody) thead,
+  table:has(> #host-ports-tbody) thead {
+    display: none;
+  }
+  table:has(> #host-processes-tbody),
+  table:has(> #host-ports-tbody),
+  #host-processes-tbody,
+  #host-ports-tbody {
+    display: block;
+    width: 100%;
+  }
+  #host-processes-tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr 1fr;
+    grid-template-areas:
+      "name name state"
+      "pid cpu mem"
+      "act act act";
+    align-items: center;
+    column-gap: 10px;
+    row-gap: 4px;
+    padding: 10px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #host-processes-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    text-align: left;
+  }
+  #host-processes-tbody td:nth-child(1) { grid-area: pid; font-size: 11px; color: var(--text-muted); }
+  #host-processes-tbody td:nth-child(1)::before { content: "PID "; }
+  #host-processes-tbody td:nth-child(2) { grid-area: name; }
+  #host-processes-tbody td:nth-child(3),
+  #host-processes-tbody td:nth-child(4) { display: none; }
+  #host-processes-tbody td:nth-child(5) { grid-area: state; text-align: right; }
+  #host-processes-tbody td:nth-child(6) { grid-area: cpu; font-size: 11.5px; }
+  #host-processes-tbody td:nth-child(6)::before { content: "CPU "; color: var(--text-muted); }
+  #host-processes-tbody td:nth-child(7) { grid-area: mem; font-size: 11.5px; }
+  #host-processes-tbody td:nth-child(7)::before { content: "RAM "; color: var(--text-muted); }
+  #host-processes-tbody td:nth-child(8) { grid-area: act; padding-top: 4px; }
+  #host-processes-tbody .table-actions-row {
+    justify-content: flex-start;
+  }
+
+  #host-ports-tbody tr {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 9px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #host-ports-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    text-align: left;
+    min-width: 0;
+  }
+}
