@@ -28,7 +28,7 @@ const {
   verifyToken
 } = require('./auth');
 const { attachTerminalUpgrade } = require('./terminal');
-const { collectSystemMetrics, triggerHostPower, getHostNetworkAddresses } = require('./collectors/system');
+const { collectSystemMetrics, triggerHostPower, getHostNetworkAddresses, diagnosePowerSensors } = require('./collectors/system');
 const {
   collectStorageMetrics,
   getStorageHistory,
@@ -778,6 +778,10 @@ const server = http.createServer(async (req, res) => {
     // ==================== HOST PROCESSES, PORTS, VPN, SSL & PING ====================
     if (req.method === 'GET' && pathname === '/api/host/cache') {
       return sendJson(res, 200, loadHostCacheSnapshot() || { collectedAt: null, processes: [], ports: [], vpn: { interfaces: [], containers: [] }, security: null, sslTargets: [], pingTargets: [] });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/system/power-sensors') {
+      return sendJson(res, 200, diagnosePowerSensors());
     }
 
     if (req.method === 'GET' && pathname === '/api/host/processes') {

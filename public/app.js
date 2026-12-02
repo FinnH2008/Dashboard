@@ -5663,6 +5663,26 @@ import {
 
     // Host & Network Monitor
     document.getElementById('btn-host-refresh')?.addEventListener('click', () => loadHostStatus(true));
+    document.getElementById('btn-power-sensors-diag')?.addEventListener('click', async () => {
+      const box = document.getElementById('power-sensors-diag');
+      if (!box) return;
+      box.classList.remove('hidden');
+      box.textContent = 'Prüfe Linux Power-Sensoren (/sys/class/powercap, hwmon, power_supply)…';
+      try {
+        const res = await fetch('/api/system/power-sensors', { cache: 'no-store' });
+        const d = await res.json();
+        const lines = [];
+        lines.push(`RAPL / Powercap (${d.powercap?.length || 0}):`);
+        (d.powercap || []).forEach((z) => lines.push(`  - ${z.zone} (${z.name}): ${z.readable ? `${z.energyUj} µJ` : `nicht lesbar (${z.error})`}`));
+        lines.push(`hwmon Power (${d.hwmon?.length || 0}):`);
+        (d.hwmon || []).forEach((h) => lines.push(`  - ${h.chip}/${h.sensor}: ${h.error ? h.error : `${h.watts} W`}`));
+        lines.push(`Power Supply (${d.powerSupply?.length || 0}):`);
+        (d.powerSupply || []).forEach((ps) => lines.push(`  - ${ps.device} [${ps.type}, ${ps.status}]: power_now=${ps.powerNowWatts ?? '—'} W, V*I=${ps.calcWatts ?? '—'} W`));
+        box.textContent = lines.join('\n');
+      } catch (err) {
+        box.textContent = `Fehler: ${err.message}`;
+      }
+    });
 
     // Taskmanager Events
     let tmSearchDebounce = null;
