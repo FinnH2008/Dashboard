@@ -123,7 +123,7 @@ const {
   evaluateSystemNotifications
 } = require('./collectors/notifications');
 const { cached, invalidate } = require('./cache');
-const { collectHostAndNetworkStatus, savePingTargets, loadHostCacheSnapshot } = require('./collectors/host');
+const { collectHostAndNetworkStatus, savePingTargets, loadHostCacheSnapshot, collectHostProcessesDetailed, signalHostProcess } = require('./collectors/host');
 const { loadSslTargets, saveSslTargets, checkAllSslTargets } = require('./collectors/ssl');
 const { loadConfig, getPublicConfig, saveConfig } = require('./store/services');
 const { logAuditEvent, listAuditEvents } = require('./store/audit');
@@ -778,6 +778,24 @@ const server = http.createServer(async (req, res) => {
     // ==================== HOST PROCESSES, PORTS, VPN, SSL & PING ====================
     if (req.method === 'GET' && pathname === '/api/host/cache') {
       return sendJson(res, 200, loadHostCacheSnapshot() || { collectedAt: null, processes: [], ports: [], vpn: { interfaces: [], containers: [] }, security: null, sslTargets: [], pingTargets: [] });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/host/processes') {
+      const data = await collectHostProcessesDetailed({
+        limit: url.searchParams.get('limit') || 120,
+        sort: url.searchParams.get('sort') || 'cpu',
+        dir: url.searchParams.get('dir') || 'desc',
+        query: url.searchParams.get('q') || '',
+        stateFilter: url.searchParams.get('state') || ''
+      });
+      return sendJson(res, 200, data);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/host/processes/signal') {
+      const body = await readJsonBody(req);
+      const result = signalHostProcess(body.pid, body.signal);
+      logAuditEvent(req, 'host.process.signal', `Signal ${result.signal} an PID ${result.pid} gesendet.`, 'warn');
+      return sendJson(res, 200, result);
     }
 
     if (req.method === 'GET' && pathname === '/api/host/status') {

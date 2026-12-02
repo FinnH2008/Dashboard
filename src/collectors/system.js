@@ -444,21 +444,155 @@ function triggerHostPower(action) {
   return { ok: true, action };
 }
 
-let prevRapl = null; // { energyUj, ts }
+let prevRaplZones = new Map(); // zonePath -> { energyUj, maxRangeUj, ts, name }
 
-function readRaplEnergyUj() {
-  const candidates = [
-    '/host/sys/class/powercap/intel-rapl:0/energy_uj',
-    '/sys/class/powercap/intel-rapl:0/energy_uj'
-  ];
-  for (const file of candidates) {
+function readSysNumber(file) {
+  try {
+    if (!fs.existsSync(file)) return null;
+    const val = Number(fs.readFileSync(file, 'utf8').trim());
+    return Number.isFinite(val) && val >= 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function readSysText(file) {
+  try {
+    if (!fs.existsSync(file)) return '';
+    return fs.readFileSync(file, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function readRaplZonesWatts(now) {
+  const roots = ['/host/sys/class/powercap', '/sys/class/powercap'];
+  let pkgWatts = 0;
+  let dramWatts = 0;
+  let measuredAny = false;
+
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    let entries = [];
     try {
-      if (fs.existsSync(file)) {
-        const val = Number(fs.readFileSync(file, 'utf8').trim());
-        if (Number.isFinite(val) && val >= 0) return val;
-      }
+      entries = fs.readdirSync(root);
     } catch {
-      // ignore permission or missing file
+      continue;
+    }
+    const zoneDirs = entries.filter((name) => /^(intel-rapl|amd-rapl):\d+(?::\d+)?$/.test(name));
+    if (zoneDirs.length === 0) continue;
+
+    for (const dir of zoneDirs) {
+      const full = path.join(root, dir);
+      const energyUj = readSysNumber(path.join(full, 'energy_uj'));
+      if (energyUj === null) continue;
+      const maxRangeUj = readSysNumber(path.join(full, 'max_energy_range_uj')) || 0;
+      const zoneName = readSysText(path.join(full, 'name')).toLowerCase();
+      const prev = prevRaplZones.get(full);
+
+      if (prev && now > prev.ts) {
+        const dtSec = (now - prev.ts) / 1000;
+        let dUj = energyUj - prev.energyUj;
+        if (dUj < 0 && maxRangeUj > prev.energyUj) {
+          dUj = maxRangeUj - prev.energyUj + energyUj;
+        }
+        if (dtSec >= 0.4 && dUj >= 0) {
+          const w = dUj / 1_000_000 / dtSec;
+          // Top-Level-Zone (z. B. package-0) oder DRAM separat summieren
+          if (zoneName === 'dram') {
+            dramWatts += w;
+          } else if (/^[^:]+:\d+$/.test(dir) || zoneName.startsWith('package')) {
+            pkgWatts += w;
+            measuredAny = true;
+          }
+        }
+      }
+      prevRaplZones.set(full, { energyUj, maxRangeUj, ts: now, name: zoneName });
+    }
+    break;
+  }
+
+  return measuredAny ? { pkgWatts, dramWatts } : null;
+}
+
+function readHwmonPowerWatts() {
+  const roots = ['/host/sys/class/hwmon', '/sys/class/hwmon'];
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    let totalWatts = 0;
+    const sensors = [];
+    for (const d of dirs) {
+      const dirPath = path.join(root, d);
+      const chipName = readSysText(path.join(dirPath, 'name')) || d;
+      let files = [];
+      try {
+        files = fs.readdirSync(dirPath);
+      } catch {
+        continue;
+      }
+      for (const f of files) {
+        const m = /^power(\d+)_(input|average)$/.exec(f);
+        if (!m) continue;
+        const uw = readSysNumber(path.join(dirPath, f));
+        if (uw !== null && uw > 0 && uw < 2_000_000_000) {
+          const w = uw / 1_000_000;
+          totalWatts += w;
+          sensors.push({ chip: chipName, watts: Math.round(w * 10) / 10 });
+          break; // pro hwmon-Gerät nicht doppelt zählen (input vs average)
+        }
+      }
+    }
+    if (sensors.length > 0) {
+      return { totalWatts, sensors };
+    }
+  }
+  return null;
+}
+
+function readPowerSupplyWatts() {
+  const roots = ['/host/sys/class/power_supply', '/sys/class/power_supply'];
+  for (const root of roots) {
+    if (!fs.existsSync(root)) continue;
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const d of dirs) {
+      const dirPath = path.join(root, d);
+      const status = readSysText(path.join(dirPath, 'status')).toLowerCase();
+      if (status && status !== 'discharging') continue;
+      const pNow = readSysNumber(path.join(dirPath, 'power_now'));
+      if (pNow !== null && pNow > 0) {
+        return pNow / 1_000_000;
+      }
+      const cNow = readSysNumber(path.join(dirPath, 'current_now'));
+      const vNow = readSysNumber(path.join(dirPath, 'voltage_now'));
+      if (cNow !== null && vNow !== null && cNow > 0 && vNow > 0) {
+        return (cNow * vNow) / 1e12;
+      }
+    }
+  }
+  return null;
+}
+
+function readCpuFreqRatio() {
+  const pairs = [
+    ['/host/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq', '/host/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq'],
+    ['/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq', '/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq']
+  ];
+  for (const [curF, maxF] of pairs) {
+    const cur = readSysNumber(curF);
+    const max = readSysNumber(maxF);
+    if (cur !== null && max !== null && max > 0) {
+      return Math.max(0.15, Math.min(1.2, cur / max));
     }
   }
   return null;
@@ -469,28 +603,56 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
   const maxWatts = Math.max(idleWatts, Number(powerConfig?.maxWatts) || 65);
   const kwhPriceEur = Math.max(0.01, Number(powerConfig?.kwhPriceEur) || 0.32);
 
+  const now = Date.now();
   let watts = null;
   let source = 'estimated';
+  let sourceLabel = 'Schätzung (CPU+Takt)';
+  const breakdown = { cpuWatts: null, dramWatts: null, boardOverheadWatts: null };
 
-  const energyUj = readRaplEnergyUj();
-  const now = Date.now();
-  if (energyUj !== null) {
-    if (prevRapl && now > prevRapl.ts && energyUj >= prevRapl.energyUj) {
-      const dtSec = (now - prevRapl.ts) / 1000;
-      const dJoules = (energyUj - prevRapl.energyUj) / 1_000_000;
-      if (dtSec >= 0.4 && dJoules >= 0) {
-        const pkgWatts = dJoules / dtSec;
-        // Package power + base system overhead (fans, RAM, drives)
-        watts = Math.round((pkgWatts + idleWatts * 0.45) * 10) / 10;
-        source = 'rapl';
-      }
-    }
-    prevRapl = { energyUj, ts: now };
+  // 1. Direkte Entlade-Messung (USV / Akku), falls aktiv
+  const psuWatts = readPowerSupplyWatts();
+  if (psuWatts !== null && psuWatts > 0.5) {
+    watts = Math.round(psuWatts * 10) / 10;
+    source = 'power_supply';
+    sourceLabel = 'Sensor: USV/Akku';
   }
 
+  // 2. RAPL Multi-Zone (Package + optional DRAM)
+  const rapl = readRaplZonesWatts(now);
+  if (watts === null && rapl) {
+    const baseOverhead = Math.round(idleWatts * 0.4 * 10) / 10;
+    const total = rapl.pkgWatts + rapl.dramWatts + baseOverhead;
+    watts = Math.round(total * 10) / 10;
+    source = 'rapl';
+    sourceLabel = rapl.dramWatts > 0 ? 'Sensor: RAPL (CPU+DRAM)' : 'Sensor: RAPL (CPU)';
+    breakdown.cpuWatts = Math.round(rapl.pkgWatts * 10) / 10;
+    breakdown.dramWatts = rapl.dramWatts > 0 ? Math.round(rapl.dramWatts * 10) / 10 : null;
+    breakdown.boardOverheadWatts = baseOverhead;
+  }
+
+  // 3. hwmon Power-Sensoren (z. B. AMD zenpower/k10temp, amdgpu, ACPI)
   if (watts === null) {
-    const loadRatio = Math.max(0, Math.min(1, (Number(cpuUsagePercent) || 0) / 100));
-    watts = Math.round((idleWatts + (maxWatts - idleWatts) * loadRatio) * 10) / 10;
+    const hwmon = readHwmonPowerWatts();
+    if (hwmon && hwmon.totalWatts > 0.5) {
+      const baseOverhead = Math.round(idleWatts * 0.35 * 10) / 10;
+      watts = Math.round((hwmon.totalWatts + baseOverhead) * 10) / 10;
+      source = 'hwmon';
+      sourceLabel = `Sensor: hwmon (${hwmon.sensors[0].chip})`;
+      breakdown.cpuWatts = Math.round(hwmon.totalWatts * 10) / 10;
+      breakdown.boardOverheadWatts = baseOverhead;
+    }
+  }
+
+  // 4. Verbesserter Fallback: CPU-Last + Taktfrequenz-Skalierung (nicht-lineare P-State-Kurve)
+  if (watts === null) {
+    const cpuRatio = Math.max(0, Math.min(1, (Number(cpuUsagePercent) || 0) / 100));
+    const freqRatio = readCpuFreqRatio();
+    const effectiveRatio = freqRatio !== null
+      ? Math.min(1, cpuRatio * 0.7 + Math.pow(freqRatio, 1.4) * 0.3)
+      : Math.pow(cpuRatio, 0.9);
+    watts = Math.round((idleWatts + (maxWatts - idleWatts) * effectiveRatio) * 10) / 10;
+    breakdown.cpuWatts = Math.round((maxWatts - idleWatts) * effectiveRatio * 10) / 10;
+    breakdown.boardOverheadWatts = idleWatts;
   }
 
   const dailyKwh = Math.round(((watts * 24) / 1000) * 100) / 100;
@@ -500,6 +662,8 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
   return {
     watts,
     source,
+    sourceLabel,
+    breakdown,
     dailyKwh,
     monthlyKwh,
     monthlyCostEur,

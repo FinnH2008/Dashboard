@@ -247,6 +247,98 @@ function getDiskIoRates() {
   return rates;
 }
 
+
+function extractLifetimeMetrics(smartData, diskInfo = {}) {
+  const nvme = smartData?.nvme_smart_health_information_log || null;
+  const table = smartData?.ata_smart_attributes?.table || [];
+  const byId = new Map(table.map((a) => [Number(a.id), a]));
+
+  const powerOnHours =
+    smartData?.power_on_time?.hours ??
+    nvme?.power_on_hours ??
+    (Number.isFinite(diskInfo.powerOnHours) ? diskInfo.powerOnHours : null);
+  const powerOnYears = Number.isFinite(powerOnHours) ? Math.round((powerOnHours / 8760) * 10) / 10 : null;
+  const powerCycles = smartData?.power_cycle_count ?? nvme?.power_cycles ?? null;
+
+  let remainingLifePct = null;
+  let wearSource = null;
+  let tbwBytes = null;
+  let tbrBytes = null;
+
+  if (nvme) {
+    if (Number.isFinite(nvme.percentage_used)) {
+      remainingLifePct = Math.max(0, Math.min(100, 100 - Number(nvme.percentage_used)));
+      wearSource = 'nvme';
+    }
+    if (Number.isFinite(nvme.data_units_written)) tbwBytes = Number(nvme.data_units_written) * 512_000;
+    if (Number.isFinite(nvme.data_units_read)) tbrBytes = Number(nvme.data_units_read) * 512_000;
+  } else if (table.length > 0) {
+    // Gängige SSD-Restlebensdauer-Attribute (normalisierter value 0..100)
+    for (const id of [231, 177, 233, 202, 169]) {
+      const a = byId.get(id);
+      if (a && Number.isFinite(a.value) && a.value >= 0 && a.value <= 100) {
+        remainingLifePct = id === 202 && /used/i.test(a.name || '') ? 100 - a.value : a.value;
+        wearSource = 'ata-wear';
+        break;
+      }
+    }
+    // Geschriebene Daten (Total_LBAs_Written #241 / #246 oder NAND_Writes_1GiB #249)
+    const lbaW = byId.get(241) || byId.get(246);
+    if (lbaW && Number.isFinite(lbaW.raw?.value)) {
+      tbwBytes = Number(lbaW.raw.value) * 512;
+    } else if (byId.get(249) && Number.isFinite(byId.get(249).raw?.value)) {
+      tbwBytes = Number(byId.get(249).raw.value) * 1024 * 1024 * 1024;
+    }
+    const lbaR = byId.get(242);
+    if (lbaR && Number.isFinite(lbaR.raw?.value)) {
+      tbrBytes = Number(lbaR.raw.value) * 512;
+    }
+  }
+
+  const rawNum = (id) => {
+    const a = byId.get(id);
+    return a && Number.isFinite(a.raw?.value) ? Number(a.raw.value) : null;
+  };
+  const reallocatedSectors = rawNum(5);
+  const pendingSectors = rawNum(197);
+  const uncorrectableSectors = rawNum(198);
+  const crcErrors = rawNum(199);
+
+  // Für klassische HDDs ohne Wear-Attribut: Richtwert 45.000 h Design-Lebensdauer minus Sektor-Abzug
+  if (remainingLifePct === null && Number.isFinite(powerOnHours)) {
+    const base = Math.max(5, Math.round((1 - Math.min(1, powerOnHours / 45000)) * 100));
+    const penalty = ((reallocatedSectors || 0) > 0 ? 15 : 0) + ((pendingSectors || 0) > 0 ? 20 : 0) + ((uncorrectableSectors || 0) > 0 ? 25 : 0);
+    remainingLifePct = Math.max(0, base - penalty);
+    wearSource = 'hdd-hours';
+  }
+
+  let estimatedRemainingLabel = null;
+  if (Number.isFinite(remainingLifePct)) {
+    if (remainingLifePct >= 80) estimatedRemainingLabel = 'Sehr gut';
+    else if (remainingLifePct >= 50) estimatedRemainingLabel = 'Gut (normaler Verschleiß)';
+    else if (remainingLifePct >= 25) estimatedRemainingLabel = 'Alternd (Backup prüfen)';
+    else estimatedRemainingLabel = 'Bald tauschen';
+  }
+
+  return {
+    powerOnHours: Number.isFinite(powerOnHours) ? powerOnHours : null,
+    powerOnYears,
+    powerCycles: Number.isFinite(powerCycles) ? powerCycles : null,
+    remainingLifePct,
+    wearSource,
+    tbwBytes,
+    tbrBytes,
+    reallocatedSectors,
+    pendingSectors,
+    uncorrectableSectors,
+    crcErrors,
+    unsafeShutdowns: nvme?.unsafe_shutdowns ?? null,
+    availableSparePct: nvme?.available_spare ?? null,
+    mediaErrors: nvme?.media_errors ?? null,
+    estimatedRemainingLabel
+  };
+}
+
 function querySmartInfo(blockDevices) {
   loadSmartCache();
   const now = Date.now();
@@ -286,12 +378,14 @@ function querySmartInfo(blockDevices) {
             const passed = data.smart_status?.passed;
             const temp = data.temperature?.current ?? null;
             const powerOnHours = data.power_on_time?.hours ?? null;
+            const lifetime = extractLifetimeMetrics(data, { powerOnHours });
             results[disk.name] = {
               status: passed === true ? 'Gesund' : passed === false ? 'Warnung' : 'Unbekannt',
               healthy: passed !== false,
               temperatureCelsius: Number.isFinite(temp) ? temp : null,
               powerOnHours: Number.isFinite(powerOnHours) ? powerOnHours : null,
-              powerState
+              powerState,
+              lifetime
             };
           } catch {
             if (powerState) {
@@ -491,7 +585,8 @@ async function collectStorageMetrics(customLabels = {}) {
       smartStatus: smart?.status ?? 'Aktiv',
       healthy: smart?.healthy ?? usedPercent < 95,
       powerOnHours: smart?.powerOnHours ?? null,
-      powerState: smart?.powerState ?? null
+      powerState: smart?.powerState ?? null,
+      lifetime: smart?.lifetime ?? null
     });
   }
 
@@ -897,7 +992,8 @@ async function inspectDriveDetailed(targetMountOrDev, customLabels = {}) {
       warnings,
       attributes,
       nvmeHealth,
-      selfTests
+      selfTests,
+      lifetime: extractLifetimeMetrics(smartData, disk)
     },
     benchmarks: history.slice(0, 12)
   };
@@ -1292,5 +1388,6 @@ module.exports = {
   triggerSmartSelfTest,
   startDriveBenchmark,
   getDriveBenchmarkStatus,
-  loadDriveBenchmarkHistory
+  loadDriveBenchmarkHistory,
+  extractLifetimeMetrics
 };

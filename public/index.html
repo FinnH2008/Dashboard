@@ -648,6 +648,8 @@
               <div class="drive-spec-item"><span class="drive-spec-k">Blockgröße (Phys / Log)</span><strong class="drive-spec-v mono" id="dt-spec-block">—</strong></div>
               <div class="drive-spec-item"><span class="drive-spec-k">I/O-Scheduler / TRIM</span><strong class="drive-spec-v mono" id="dt-spec-queue">—</strong></div>
               <div class="drive-spec-item"><span class="drive-spec-k">Laufzeit / Zyklen / Temp</span><strong class="drive-spec-v mono" id="dt-spec-life">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">Restlebensdauer / Abnutzung</span><strong class="drive-spec-v mono" id="dt-spec-wear">—</strong></div>
+              <div class="drive-spec-item"><span class="drive-spec-k">TBW / Sektor- &amp; Media-Fehler</span><strong class="drive-spec-v mono" id="dt-spec-tbw">—</strong></div>
             </div>
 
             <div class="drive-selftest-actions">
@@ -940,23 +942,49 @@
             </div>
           </article>
 
-        <!-- Top 15 Host Processes -->
-        <article class="card panel-card subtab-panel active" data-subtab-group="host" data-subtab-panel="live">
+        <!-- Taskmanager (Live Host Processes) -->
+        <article class="card panel-card subtab-panel active" data-subtab-group="host" data-subtab-panel="live" id="host-taskmanager-card">
           <div class="panel-header">
             <div>
-              <h2>Top 15 Host-Prozesse</h2>
-              <p class="panel-subtitle" id="host-procs-subtitle">Direkt über Linux /proc gelesen — sortiert nach aktueller CPU- und RAM-Last</p>
+              <h2>Taskmanager</h2>
+              <p class="panel-subtitle" id="host-procs-subtitle">Direkt über Linux /proc gelesen — filtern, sortieren &amp; Prozesse beenden</p>
             </div>
+            <div class="tm-summary-badges mono" id="host-tm-summary"></div>
           </div>
-          <div class="table-wrap">
+          <div class="tm-toolbar">
+            <input type="search" class="input-sm" id="host-tm-search" placeholder="Prozess, PID, Benutzer oder Befehl suchen…" />
+            <select class="input-sm" id="host-tm-state" aria-label="Prozess-Status filtern">
+              <option value="">Alle Status</option>
+              <option value="R">Aktiv (R)</option>
+              <option value="S">Schlafend (S)</option>
+              <option value="D">Wartend I/O (D)</option>
+              <option value="Z">Zombie (Z)</option>
+            </select>
+            <select class="input-sm" id="host-tm-sort" aria-label="Sortierung">
+              <option value="cpu">Sort: CPU %</option>
+              <option value="mem">Sort: RAM</option>
+              <option value="threads">Sort: Threads</option>
+              <option value="pid">Sort: PID</option>
+              <option value="name">Sort: Name</option>
+            </select>
+            <label class="tm-auto-label">
+              <input type="checkbox" id="host-tm-auto" checked />
+              <span>Auto (3s)</span>
+            </label>
+            <button type="button" class="btn-secondary btn-sm" id="btn-host-tm-refresh">Aktualisieren</button>
+          </div>
+          <div class="table-wrap" style="max-height:460px;overflow:auto;">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th class="num">PID</th>
-                  <th>Prozess / Befehl</th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-tm-sort="pid">PID</button></th>
+                  <th><button type="button" class="tm-sort-btn" data-tm-sort="name">Prozess / Befehl</button></th>
+                  <th class="hide-sm">Benutzer</th>
+                  <th class="num hide-sm"><button type="button" class="tm-sort-btn" data-tm-sort="threads">Threads</button></th>
                   <th>Status</th>
-                  <th class="num">CPU %</th>
-                  <th class="num">RAM (RSS)</th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-tm-sort="cpu">CPU %</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-tm-sort="mem">RAM</button></th>
+                  <th class="num">Aktionen</th>
                 </tr>
               </thead>
               <tbody id="host-processes-tbody"></tbody>

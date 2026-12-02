@@ -499,7 +499,7 @@ import {
     document.querySelectorAll('.view-section').forEach((sec) => {
       sec.classList.toggle('active', sec.id === `view-${viewName}`);
     });
-    if (viewName !== 'host') stopHostPolling();
+    if (viewName !== 'host') { stopHostPolling(); stopTaskManagerPolling(); }
     if (viewName === 'overview') {
       requestAnimationFrame(() => {
         drawTelemetryChart();
@@ -517,6 +517,8 @@ import {
       loadSmbStatus();
     } else if (viewName === 'host') {
       loadHostStatus();
+      loadTaskManagerProcesses();
+      startTaskManagerPolling();
       stopHostPolling();
       state.hostPollTimer = setInterval(() => {
         if (!state.paused && state.activeView === 'host') {
@@ -1098,8 +1100,13 @@ import {
     const powerEl = document.getElementById('kpi-power-info');
     if (powerEl && system.power) {
       const p = system.power;
-      const srcLabel = p.source === 'rapl' ? 'RAPL' : 'geschätzt';
-      powerEl.textContent = `Strom: ~${p.watts.toFixed(1)} W · ~${p.monthlyCostEur.toFixed(2)} €/Monat (${srcLabel})`;
+      const srcLabel = p.sourceLabel || (p.source === 'rapl' ? 'Sensor: RAPL' : 'Schätzung');
+      const parts = [];
+      if (p.breakdown?.cpuWatts != null) parts.push(`CPU ${p.breakdown.cpuWatts.toFixed(1)} W`);
+      if (p.breakdown?.dramWatts != null) parts.push(`DRAM ${p.breakdown.dramWatts.toFixed(1)} W`);
+      if (p.breakdown?.boardOverheadWatts != null) parts.push(`Basis ${p.breakdown.boardOverheadWatts.toFixed(1)} W`);
+      powerEl.title = parts.length ? `Aufschlüsselung: ${parts.join(' · ')} (${p.dailyKwh.toFixed(2)} kWh/Tag)` : '';
+      powerEl.textContent = `Strom: ${p.source === 'estimated' ? '~' : ''}${p.watts.toFixed(1)} W · ~${p.monthlyCostEur.toFixed(2)} €/Monat (${srcLabel})`;
     }
 
     const mem = system.memory;
@@ -1471,7 +1478,24 @@ import {
         const barClass = getProgressColorClass(pct);
         const healthTagClass = !disk.healthy ? 'tag-crit' : pct >= 90 ? 'tag-warn' : 'tag-ok';
         const tempDisplay = disk.temperatureCelsius !== null ? `${disk.temperatureCelsius} °C` : '—';
-        const pohDisplay = disk.powerOnHours !== null ? `${formatNumber(disk.powerOnHours)} Std.` : disk.fsType;
+        const lt = disk.lifetime || null;
+        const pohDisplay = disk.powerOnHours !== null
+          ? `${formatNumber(disk.powerOnHours)} Std.${lt?.powerOnYears ? ` (${lt.powerOnYears} J.)` : ''}`
+          : disk.fsType;
+        const lifeExtraParts = [];
+        if (lt && Number.isFinite(lt.remainingLifePct)) {
+          const lifeCls = lt.remainingLifePct >= 75 ? 'tag-ok' : lt.remainingLifePct >= 40 ? 'tag-warn' : 'tag-crit';
+          lifeExtraParts.push(`<span class="tag ${lifeCls}" title="${escapeHtml(lt.estimatedRemainingLabel || '')}">Restleben ${lt.remainingLifePct}%</span>`);
+        }
+        if (lt && Number.isFinite(lt.tbwBytes) && lt.tbwBytes > 0) {
+          lifeExtraParts.push(`<span class="tag mono">${formatBytesDecimal(lt.tbwBytes)} geschr.</span>`);
+        }
+        if (lt && Number.isFinite(lt.powerCycles)) {
+          lifeExtraParts.push(`<span class="tag mono">${formatNumber(lt.powerCycles)}× an</span>`);
+        }
+        if (lt && ((lt.reallocatedSectors || 0) > 0 || (lt.pendingSectors || 0) > 0 || (lt.mediaErrors || 0) > 0)) {
+          lifeExtraParts.push(`<span class="tag tag-crit">Sektor/Media-Fehler!</span>`);
+        }
         const unmountBtn = showActions && storage.allowAdmin && disk.mountpoint !== '/'
           ? `<button class="btn-secondary btn-sm" data-unmount-disk="${escapeHtml(disk.mountpoint)}">Aushängen</button>`
           : '';
@@ -1493,6 +1517,7 @@ import {
                 <span class="tag">${escapeHtml(disk.diskType)}</span>
                 <span class="tag ${healthTagClass}">${escapeHtml(disk.smartStatus)}</span>
                 ${disk.powerState === 'standby' ? '<span class="tag">Standby ' + svgIcon('sleep') + '</span>' : disk.powerState === 'active' ? '<span class="tag tag-ok">Aktiv</span>' : ''}
+                ${lifeExtraParts.join('')}
               </div>
             </div>
 
@@ -2137,21 +2162,27 @@ import {
     const policies = docker.autoUpdate?.policies || {};
     document.getElementById('docker-full-tbody').innerHTML = filteredFull
       .map((c) => {
-        const controlBtns = docker.allowControl
+        const primaryCtrl = docker.allowControl
           ? c.state === 'running'
             ? `<button class="btn-secondary btn-sm" data-open-term="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Shell-Terminal öffnen">&gt;_</button>
                <button class="btn-secondary btn-sm" data-docker-action="restart" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Neustart</button>
                <button class="btn-secondary btn-sm" data-docker-action="stop" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Stop</button>`
-            : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Start</button>
-               <button class="btn-danger-ghost btn-sm" data-docker-action="remove" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Löschen</button>`
+            : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Start</button>`
           : '';
-        const editUpdateBtns = docker.allowControl
-          ? `<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (ohne Neustart)">Pull</button>
-             <button class="btn-secondary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen &amp; Container neu erstellen">Update</button>
-             <button class="btn-secondary btn-sm" data-edit-container="${escapeHtml(c.id)}" title="Ports/Volumes bearbeiten">Bearbeiten</button>`
-          : '';
-        const portainerLink = portainerBase && portainerBase !== '#' && c.fullId
-          ? `<a class="btn-secondary btn-sm" href="${escapeHtml(safeHref(`${portainerBase}/#!/${endpointId}/docker/containers/${c.fullId}`))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;" title="In Portainer öffnen">Portainer ↗</a>`
+        const secondaryItems = [];
+        if (docker.allowControl) {
+          secondaryItems.push(`<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (ohne Neustart)">Pull</button>`);
+          secondaryItems.push(`<button class="btn-secondary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen &amp; Container neu erstellen">Update</button>`);
+          secondaryItems.push(`<button class="btn-secondary btn-sm" data-edit-container="${escapeHtml(c.id)}" title="Ports/Volumes bearbeiten">Bearbeiten</button>`);
+          if (c.state !== 'running') {
+            secondaryItems.push(`<button class="btn-danger-ghost btn-sm" data-docker-action="remove" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Löschen</button>`);
+          }
+        }
+        if (portainerBase && portainerBase !== '#' && c.fullId) {
+          secondaryItems.push(`<a class="btn-secondary btn-sm" href="${escapeHtml(safeHref(`${portainerBase}/#!/${endpointId}/docker/containers/${c.fullId}`))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;" title="In Portainer öffnen">Portainer ↗</a>`);
+        }
+        const moreMenu = secondaryItems.length > 0
+          ? `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(c.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${secondaryItems.join('')}</div></details>`
           : '';
         const updTitle = c.updateCheckedAt
           ? `Neueres Image in der Registry verfügbar (geprüft: ${formatDateTimeShort(c.updateCheckedAt)}) — klicken zum Updaten`
@@ -2191,10 +2222,9 @@ import {
             </td>
             <td class="num">
               <div class="table-actions-row">
-                ${controlBtns}
-                ${editUpdateBtns}
+                ${primaryCtrl}
                 <button class="btn-secondary btn-sm" data-view-logs="${escapeHtml(c.id)}" data-container-name="${escapeHtml(c.name)}">Logs</button>
-                ${portainerLink}
+                ${moreMenu}
               </div>
             </td>
           </tr>
@@ -3463,6 +3493,104 @@ import {
   }
 
   // ==================== HOST & NETWORK MONITOR ====================
+
+  const tmState = {
+    sort: 'cpu',
+    dir: 'desc',
+    timer: null,
+    canSignal: false
+  };
+
+  function stopTaskManagerPolling() {
+    if (tmState.timer) {
+      clearInterval(tmState.timer);
+      tmState.timer = null;
+    }
+  }
+
+  function startTaskManagerPolling() {
+    stopTaskManagerPolling();
+    const autoEl = document.getElementById('host-tm-auto');
+    if (autoEl && !autoEl.checked) return;
+    tmState.timer = setInterval(() => {
+      if (!state.paused && !document.hidden && state.activeView === 'host') {
+        const auto = document.getElementById('host-tm-auto');
+        if (!auto || auto.checked) loadTaskManagerProcesses();
+      }
+    }, 3000);
+  }
+
+  async function loadTaskManagerProcesses() {
+    const tbody = document.getElementById('host-processes-tbody');
+    if (!tbody) return;
+    const q = document.getElementById('host-tm-search')?.value || '';
+    const st = document.getElementById('host-tm-state')?.value || '';
+    const params = new URLSearchParams({
+      q,
+      state: st,
+      sort: tmState.sort,
+      dir: tmState.dir,
+      limit: '120'
+    });
+    try {
+      const res = await fetch(`/api/host/processes?${params.toString()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      tmState.canSignal = Boolean(data.canSignal);
+      renderTaskManager(data);
+    } catch {
+      // ignore transient network errors
+    }
+  }
+
+  function renderTaskManager(data) {
+    const procsSub = document.getElementById('host-procs-subtitle');
+    if (procsSub) {
+      procsSub.textContent = `Linux ${data.procSource || '/proc'} · Sortiert nach ${tmState.sort.toUpperCase()} (${tmState.dir === 'asc' ? '↑' : '↓'})${data.collectedAt ? ` · Stand: ${formatTimeShort(data.collectedAt)}` : ''}`;
+    }
+    const sumEl = document.getElementById('host-tm-summary');
+    if (sumEl && data.summary) {
+      const sm = data.summary;
+      sumEl.innerHTML =
+        `<span class="tag">${sm.total} Prozesse</span>` +
+        `<span class="tag tag-ok">${sm.running} Aktiv</span>` +
+        `<span class="tag">${sm.threads} Threads</span>` +
+        (sm.zombie > 0 ? `<span class="tag tag-crit">${sm.zombie} Zombie</span>` : '');
+    }
+    const procBody = document.getElementById('host-processes-tbody');
+    if (!procBody) return;
+    const procs = data.processes || [];
+    if (procs.length === 0) {
+      procBody.innerHTML = '<tr><td colspan="8" class="muted-text">Keine passenden Prozesse gefunden.</td></tr>';
+      return;
+    }
+    procBody.innerHTML = procs
+      .map((p) => {
+        const stateCls = p.state === 'R' ? 'tag-ok' : p.state === 'Z' ? 'tag-crit' : '';
+        const protectedPid = p.pid <= 1;
+        const actionBtns = data.canSignal && !protectedPid
+          ? `<button type="button" class="btn-secondary btn-xs" data-proc-signal="SIGTERM" data-proc-pid="${Number(p.pid)}" data-proc-name="${escapeHtml(p.name)}" title="Prozess sauber beenden (SIGTERM)">Beenden</button>
+             <button type="button" class="btn-danger-ghost btn-xs" data-proc-signal="SIGKILL" data-proc-pid="${Number(p.pid)}" data-proc-name="${escapeHtml(p.name)}" title="Sofort abbrechen (SIGKILL)">Kill</button>`
+          : '<span class="muted-text" style="font-size:11px;">—</span>';
+        return `
+          <tr>
+            <td class="num mono">${Number(p.pid)}</td>
+            <td>
+              <strong>${escapeHtml(p.name)}</strong>
+              ${p.command && p.command !== p.name ? `<div class="mono" style="font-size:11px;color:var(--text-muted);max-width:420px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(p.command)}">${escapeHtml(p.command)}</div>` : ''}
+            </td>
+            <td class="mono hide-sm" style="font-size:11.5px;">${escapeHtml(p.user || '—')}</td>
+            <td class="num mono hide-sm">${Number(p.threads || 1)}</td>
+            <td><span class="tag mono ${stateCls}">${escapeHtml(p.state || 'S')}</span></td>
+            <td class="num mono">${Number(p.cpuPercent || 0).toFixed(1)}%</td>
+            <td class="num mono">${formatBytesBinary(p.rssBytes)}</td>
+            <td class="num"><div class="table-actions-row">${actionBtns}</div></td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
   async function loadHostStatus(showBar = false) {
     const showProgress = showBar || !state.hostData;
     if (showProgress) {
@@ -3594,7 +3722,7 @@ import {
     }
 
     const procBody = document.getElementById('host-processes-tbody');
-    if (procBody) {
+    if (procBody && !document.getElementById('host-tm-search')) {
       const procs = data.processes || [];
       procBody.innerHTML = procs.length === 0
         ? `<tr><td colspan="5" class="muted-text">Keine Host-Prozesse lesbar.</td></tr>`
@@ -5418,6 +5546,56 @@ import {
 
     // Host & Network Monitor
     document.getElementById('btn-host-refresh')?.addEventListener('click', () => loadHostStatus(true));
+
+    // Taskmanager Events
+    let tmSearchDebounce = null;
+    document.getElementById('host-tm-search')?.addEventListener('input', () => {
+      clearTimeout(tmSearchDebounce);
+      tmSearchDebounce = setTimeout(() => loadTaskManagerProcesses(), 180);
+    });
+    document.getElementById('host-tm-state')?.addEventListener('change', () => loadTaskManagerProcesses());
+    document.getElementById('host-tm-sort')?.addEventListener('change', (e) => {
+      tmState.sort = e.target.value;
+      tmState.dir = tmState.sort === 'name' || tmState.sort === 'pid' ? 'asc' : 'desc';
+      loadTaskManagerProcesses();
+    });
+    document.getElementById('host-tm-auto')?.addEventListener('change', () => startTaskManagerPolling());
+    document.getElementById('btn-host-tm-refresh')?.addEventListener('click', () => loadTaskManagerProcesses());
+    document.querySelectorAll('[data-tm-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.tmSort;
+        if (tmState.sort === key) tmState.dir = tmState.dir === 'desc' ? 'asc' : 'desc';
+        else {
+          tmState.sort = key;
+          tmState.dir = key === 'name' || key === 'pid' ? 'asc' : 'desc';
+        }
+        const sel = document.getElementById('host-tm-sort');
+        if (sel) sel.value = tmState.sort;
+        loadTaskManagerProcesses();
+      });
+    });
+    document.getElementById('host-processes-tbody')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-proc-signal]');
+      if (!btn) return;
+      const pid = Number(btn.dataset.procPid);
+      const signal = btn.dataset.procSignal;
+      const name = btn.dataset.procName || `PID ${pid}`;
+      const ok = window.confirm(`Prozess "${name}" (PID ${pid}) wirklich mit ${signal} beenden?`);
+      if (!ok) return;
+      try {
+        const res = await fetch('/api/host/processes/signal', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pid, signal })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Aktion fehlgeschlagen');
+        setTimeout(() => loadTaskManagerProcesses(), 400);
+      } catch (err) {
+        alert(err.message || 'Prozess konnte nicht beendet werden.');
+      }
+    });
+
     document.getElementById('form-ping-add')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const name = document.getElementById('ping-name').value.trim();
@@ -7225,10 +7403,22 @@ import {
     setSpec('dt-spec-serial', `${hw.serialNumber || 'k. A.'} · FW: ${hw.firmwareVersion || 'k. A.'}`);
     setSpec('dt-spec-block', `${q.physicalBlockSize || 4096} B phys / ${q.logicalBlockSize || 512} B log · ReadAhead ${q.readAheadKb ?? '—'} KB`);
     setSpec('dt-spec-queue', `Scheduler: ${q.scheduler || 'default'} · TRIM: ${hw.trimSupported ? 'Aktiv' : 'Nein'}`);
-    const poh = hw.powerOnHours !== null && hw.powerOnHours !== undefined ? `${formatNumber(hw.powerOnHours)} Std.` : '—';
-    const cyc = hw.powerCycles !== null && hw.powerCycles !== undefined ? `${hw.powerCycles} Zyklen` : '—';
+    const lt = smart.lifetime || {};
+    const poh = hw.powerOnHours !== null && hw.powerOnHours !== undefined
+      ? `${formatNumber(hw.powerOnHours)} Std.${lt.powerOnYears ? ` (${lt.powerOnYears} J.)` : ''}`
+      : '—';
+    const cyc = hw.powerCycles !== null && hw.powerCycles !== undefined ? `${formatNumber(hw.powerCycles)} Zyklen` : '—';
     const tmp = hw.temperatureCelsius !== null && hw.temperatureCelsius !== undefined ? `${hw.temperatureCelsius} °C` : '—';
     setSpec('dt-spec-life', `${poh} · ${cyc} · ${tmp}`);
+    const wearText = Number.isFinite(lt.remainingLifePct)
+      ? `${lt.remainingLifePct}% verbleibend (${lt.estimatedRemainingLabel || lt.wearSource || ''})`
+      : 'Keine Wear-Daten (evtl. VM/USB)';
+    setSpec('dt-spec-wear', wearText);
+    const tbwText = Number.isFinite(lt.tbwBytes) && lt.tbwBytes > 0
+      ? `${formatBytesDecimal(lt.tbwBytes)} geschr.${lt.tbrBytes ? ` / ${formatBytesDecimal(lt.tbrBytes)} gelesen` : ''}`
+      : 'TBW k. A.';
+    const errCount = (lt.reallocatedSectors || 0) + (lt.pendingSectors || 0) + (lt.uncorrectableSectors || 0) + (lt.mediaErrors || 0);
+    setSpec('dt-spec-tbw', `${tbwText} · ${errCount} Sektor-/Media-Fehler`);
 
     const smartBadge = document.getElementById('drive-smart-status-badge');
     if (smartBadge) {

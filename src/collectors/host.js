@@ -80,6 +80,8 @@ async function collectHostProcesses(limit = 15) {
           const comm = statRaw.slice(lparen + 1, rparen);
           const rest = statRaw.slice(rparen + 2).trim().split(/\s+/);
           const state = rest[0] || '?';
+          const ppid = Number(rest[1]) || 0;
+          const threads = Math.max(1, Number(rest[17]) || 1);
           const utime = Number(rest[11]) || 0;
           const stime = Number(rest[12]) || 0;
           const rssPages = Number(rest[21]) || 0;
@@ -105,8 +107,17 @@ async function collectHostProcesses(limit = 15) {
             // ignore
           }
 
+          let uid = null;
+          try {
+            uid = fs.statSync(path.join(PROC_DIR, String(pid))).uid;
+          } catch {
+            // ignore
+          }
           return {
             pid,
+            ppid,
+            threads,
+            uid,
             name: comm,
             command: (cmdline || comm).slice(0, 140),
             state,
@@ -134,6 +145,103 @@ async function collectHostProcesses(limit = 15) {
   });
 
   return processes.slice(0, limit);
+}
+
+
+let passwdCache = { ts: 0, map: new Map() };
+function getUidUserMap() {
+  const now = Date.now();
+  if (now - passwdCache.ts < 60_000 && passwdCache.map.size > 0) return passwdCache.map;
+  const map = new Map();
+  for (const file of ['/host/etc/passwd', '/etc/passwd']) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      for (const line of lines) {
+        if (!line || line.startsWith('#')) continue;
+        const parts = line.split(':');
+        if (parts.length >= 3) {
+          const uid = Number(parts[2]);
+          if (Number.isFinite(uid) && !map.has(uid)) map.set(uid, parts[0]);
+        }
+      }
+      if (map.size > 0) break;
+    } catch {
+      // ignore
+    }
+  }
+  passwdCache = { ts: now, map };
+  return map;
+}
+
+async function collectHostProcessesDetailed({ limit = 120, sort = 'cpu', dir = 'desc', query = '', stateFilter = '' } = {}) {
+  const all = await collectHostProcesses(500);
+  const uidMap = getUidUserMap();
+  const summary = { total: all.length, running: 0, sleeping: 0, zombie: 0, threads: 0 };
+  for (const p of all) {
+    if (p.state === 'R') summary.running += 1;
+    else if (p.state === 'Z') summary.zombie += 1;
+    else summary.sleeping += 1;
+    summary.threads += p.threads || 1;
+    if (p.uid !== undefined && !p.user) {
+      p.user = uidMap.get(p.uid) || String(p.uid);
+    }
+  }
+
+  const q = String(query || '').trim().toLowerCase();
+  const st = String(stateFilter || '').trim().toUpperCase();
+  let filtered = all.filter((p) => {
+    if (st && p.state !== st) return false;
+    if (q) {
+      const hay = `${p.pid} ${p.name} ${p.command} ${p.user || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const factor = dir === 'asc' ? 1 : -1;
+  filtered.sort((a, b) => {
+    if (sort === 'mem') return (a.rssBytes - b.rssBytes) * factor;
+    if (sort === 'pid') return (a.pid - b.pid) * factor;
+    if (sort === 'name') return a.name.localeCompare(b.name) * factor;
+    if (sort === 'threads') return ((a.threads || 1) - (b.threads || 1)) * factor;
+    if (a.cpuPercent !== b.cpuPercent) return (a.cpuPercent - b.cpuPercent) * factor;
+    return (a.rssBytes - b.rssBytes) * factor;
+  });
+
+  return {
+    collectedAt: new Date().toISOString(),
+    procSource: PROC_DIR,
+    canSignal: String(process.env.ALLOW_HOST_POWER || 'false').toLowerCase() === 'true' ||
+      String(process.env.ALLOW_DOCKER_CONTROL || 'false').toLowerCase() === 'true',
+    summary,
+    processes: filtered.slice(0, Math.max(10, Math.min(300, Number(limit) || 120)))
+  };
+}
+
+function signalHostProcess(pid, signal = 'SIGTERM') {
+  const allowed =
+    String(process.env.ALLOW_HOST_POWER || 'false').toLowerCase() === 'true' ||
+    String(process.env.ALLOW_DOCKER_CONTROL || 'false').toLowerCase() === 'true';
+  if (!allowed) {
+    const err = new Error('Prozess-Steuerung deaktiviert (ALLOW_DOCKER_CONTROL=true oder ALLOW_HOST_POWER=true setzen).');
+    err.statusCode = 403;
+    throw err;
+  }
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 1 || numPid === process.pid) {
+    const err = new Error('Ungültige oder geschützte PID.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const sig = String(signal || 'SIGTERM').toUpperCase();
+  if (!['SIGTERM', 'SIGKILL', 'SIGHUP', 'SIGINT'].includes(sig)) {
+    const err = new Error('Nicht unterstütztes Signal.');
+    err.statusCode = 400;
+    throw err;
+  }
+  process.kill(numPid, sig);
+  return { ok: true, pid: numPid, signal: sig };
 }
 
 function decodeHexIpv4(hex) {
@@ -663,5 +771,7 @@ module.exports = {
   collectHostAndNetworkStatus,
   loadPingTargets,
   savePingTargets,
-  loadHostCacheSnapshot
+  loadHostCacheSnapshot,
+  collectHostProcessesDetailed,
+  signalHostProcess
 };
