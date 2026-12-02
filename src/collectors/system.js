@@ -496,9 +496,9 @@ function readRaplZonesWatts(now) {
         if (dUj < 0 && maxRangeUj > prev.energyUj) {
           dUj = maxRangeUj - prev.energyUj + energyUj;
         }
-        if (dtSec >= 0.4 && dUj >= 0) {
+        // dUj === 0 über >0.4s deutet auf eingefrorenen/virtuellen Counter hin -> nicht als Messung werten
+        if (dtSec >= 0.4 && dUj > 0) {
           const w = dUj / 1_000_000 / dtSec;
-          // Top-Level-Zone (z. B. package-0) oder DRAM separat summieren
           if (zoneName === 'dram') {
             dramWatts += w;
           } else if (/^[^:]+:\d+$/.test(dir) || zoneName.startsWith('package')) {
@@ -512,8 +512,11 @@ function readRaplZonesWatts(now) {
     break;
   }
 
-  return measuredAny ? { pkgWatts, dramWatts } : null;
+  // Unrealistisch niedrige Werte (<0.2 W für eine ganze CPU-Package) verwerfen
+  return measuredAny && pkgWatts >= 0.2 ? { pkgWatts, dramWatts } : null;
 }
+
+const CPU_OR_SYSTEM_HWMON = /^(k10temp|zenpower|zenergy|fam15h_power|coretemp|acpi_power_meter|power_meter|dell_smm|thinkpad|corsaircpro)$/i;
 
 function readHwmonPowerWatts() {
   const roots = ['/host/sys/class/hwmon', '/sys/class/hwmon'];
@@ -530,6 +533,8 @@ function readHwmonPowerWatts() {
     for (const d of dirs) {
       const dirPath = path.join(root, d);
       const chipName = readSysText(path.join(dirPath, 'name')) || d;
+      // Nur echte CPU-/System-Power-Chips akzeptieren, keine USB/WLAN/NVMe-Peripherie
+      if (!CPU_OR_SYSTEM_HWMON.test(chipName)) continue;
       let files = [];
       try {
         files = fs.readdirSync(dirPath);
@@ -540,11 +545,11 @@ function readHwmonPowerWatts() {
         const m = /^power(\d+)_(input|average)$/.exec(f);
         if (!m) continue;
         const uw = readSysNumber(path.join(dirPath, f));
-        if (uw !== null && uw > 0 && uw < 2_000_000_000) {
+        if (uw !== null && uw > 200_000 && uw < 2_000_000_000) {
           const w = uw / 1_000_000;
           totalWatts += w;
           sensors.push({ chip: chipName, watts: Math.round(w * 10) / 10 });
-          break; // pro hwmon-Gerät nicht doppelt zählen (input vs average)
+          break;
         }
       }
     }
@@ -567,16 +572,20 @@ function readPowerSupplyWatts() {
     }
     for (const d of dirs) {
       const dirPath = path.join(root, d);
+      const type = readSysText(path.join(dirPath, 'type')).toLowerCase();
+      // Nur echte Akkus oder USV (niemals USB-PD/AC-Adapter, die Nennwerte wie 5V*1.5A=7.5W melden)
+      if (type !== 'battery' && type !== 'ups') continue;
       const status = readSysText(path.join(dirPath, 'status')).toLowerCase();
-      if (status && status !== 'discharging') continue;
+      if (status !== 'discharging') continue;
       const pNow = readSysNumber(path.join(dirPath, 'power_now'));
-      if (pNow !== null && pNow > 0) {
+      if (pNow !== null && pNow > 500_000) {
         return pNow / 1_000_000;
       }
       const cNow = readSysNumber(path.join(dirPath, 'current_now'));
       const vNow = readSysNumber(path.join(dirPath, 'voltage_now'));
       if (cNow !== null && vNow !== null && cNow > 0 && vNow > 0) {
-        return (cNow * vNow) / 1e12;
+        const w = (cNow * vNow) / 1e12;
+        if (w > 0.5) return w;
       }
     }
   }
@@ -620,7 +629,7 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
   // 2. RAPL Multi-Zone (Package + optional DRAM)
   const rapl = readRaplZonesWatts(now);
   if (watts === null && rapl) {
-    const baseOverhead = Math.round(idleWatts * 0.4 * 10) / 10;
+    const baseOverhead = Math.round(idleWatts * 0.65 * 10) / 10;
     const total = rapl.pkgWatts + rapl.dramWatts + baseOverhead;
     watts = Math.round(total * 10) / 10;
     source = 'rapl';
@@ -630,16 +639,17 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
     breakdown.boardOverheadWatts = baseOverhead;
   }
 
-  // 3. hwmon Power-Sensoren (z. B. AMD zenpower/k10temp, amdgpu, ACPI)
+  // 3. hwmon Power-Sensoren (nur echte CPU-/System-Chips)
   if (watts === null) {
     const hwmon = readHwmonPowerWatts();
     if (hwmon && hwmon.totalWatts > 0.5) {
-      const baseOverhead = Math.round(idleWatts * 0.35 * 10) / 10;
+      const isWholeSystem = hwmon.sensors.some((x) => /power_meter/i.test(x.chip));
+      const baseOverhead = isWholeSystem ? 0 : Math.round(idleWatts * 0.65 * 10) / 10;
       watts = Math.round((hwmon.totalWatts + baseOverhead) * 10) / 10;
       source = 'hwmon';
       sourceLabel = `Sensor: hwmon (${hwmon.sensors[0].chip})`;
       breakdown.cpuWatts = Math.round(hwmon.totalWatts * 10) / 10;
-      breakdown.boardOverheadWatts = baseOverhead;
+      breakdown.boardOverheadWatts = baseOverhead || null;
     }
   }
 
