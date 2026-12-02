@@ -610,9 +610,26 @@ function readCpuFreqRatio() {
   return null;
 }
 
+function isLaptopHost() {
+  for (const root of ['/host/sys/class/power_supply', '/sys/class/power_supply']) {
+    try {
+      if (fs.existsSync(root) && fs.readdirSync(root).some((d) => /^BAT/i.test(d))) return true;
+    } catch {}
+  }
+  for (const file of ['/host/sys/class/dmi/id/chassis_type', '/sys/class/dmi/id/chassis_type']) {
+    const t = readSysNumber(file);
+    if (t === 8 || t === 9 || t === 10 || t === 14) return true; // Portable, Laptop, Notebook, Sub Notebook
+  }
+  return false;
+}
+
 function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
-  const idleWatts = Math.max(1, Number(powerConfig?.idleWatts) || 18);
-  const maxWatts = Math.max(idleWatts, Number(powerConfig?.maxWatts) || 65);
+  const laptop = isLaptopHost();
+  const cfgIdle = Number(powerConfig?.idleWatts);
+  const cfgMax = Number(powerConfig?.maxWatts);
+  // Wenn auf einem Notebook noch die Desktop-Standardwerte (18/65 W) aktiv sind, realistische Laptop-Werte nutzen
+  const idleWatts = Math.max(1, cfgIdle && !(laptop && cfgIdle === 18) ? cfgIdle : laptop ? 7 : 18);
+  const maxWatts = Math.max(idleWatts, cfgMax && !(laptop && cfgMax === 65) ? cfgMax : laptop ? 45 : 65);
   const kwhPriceEur = Math.max(0.01, Number(powerConfig?.kwhPriceEur) || 0.32);
 
   const now = Date.now();
@@ -632,7 +649,7 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
   // 2. RAPL Multi-Zone (Package + optional DRAM)
   const rapl = readRaplZonesWatts(now);
   if (watts === null && rapl) {
-    const baseOverhead = Math.round(idleWatts * 0.65 * 10) / 10;
+    const baseOverhead = Math.round(idleWatts * (laptop ? 0.5 : 0.65) * 10) / 10;
     const total = rapl.pkgWatts + rapl.dramWatts + baseOverhead;
     watts = Math.round(total * 10) / 10;
     source = 'rapl';
@@ -647,7 +664,7 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
     const hwmon = readHwmonPowerWatts();
     if (hwmon && hwmon.totalWatts > 0.5) {
       const isWholeSystem = hwmon.sensors.some((x) => /power_meter/i.test(x.chip));
-      const baseOverhead = isWholeSystem ? 0 : Math.round(idleWatts * 0.65 * 10) / 10;
+      const baseOverhead = isWholeSystem ? 0 : Math.round(idleWatts * (laptop ? 0.5 : 0.65) * 10) / 10;
       watts = Math.round((hwmon.totalWatts + baseOverhead) * 10) / 10;
       source = 'hwmon';
       sourceLabel = `Sensor: hwmon (${hwmon.sensors[0].chip})`;
@@ -656,12 +673,12 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
     }
   }
 
-  // 4. Verbesserter Fallback: CPU-Last + Taktfrequenz-Skalierung (nicht-lineare P-State-Kurve)
+  // 4. Verbesserter Fallback: Takt skaliert nur gewichtet mit CPU-Last (schlafende Kerne im C-State ziehen kaum Strom)
   if (watts === null) {
     const cpuRatio = Math.max(0, Math.min(1, (Number(cpuUsagePercent) || 0) / 100));
     const freqRatio = readCpuFreqRatio();
     const effectiveRatio = freqRatio !== null
-      ? Math.min(1, cpuRatio * 0.7 + Math.pow(freqRatio, 1.4) * 0.3)
+      ? Math.min(1, cpuRatio * (0.65 + 0.35 * freqRatio))
       : Math.pow(cpuRatio, 0.9);
     watts = Math.round((idleWatts + (maxWatts - idleWatts) * effectiveRatio) * 10) / 10;
     breakdown.cpuWatts = Math.round((maxWatts - idleWatts) * effectiveRatio * 10) / 10;
@@ -684,82 +701,6 @@ function getPowerEstimate(cpuUsagePercent, powerConfig = null) {
     idleWatts,
     maxWatts
   };
-}
-
-
-function diagnosePowerSensors() {
-  const result = { powercap: [], hwmon: [], powerSupply: [] };
-  const tryRead = (file) => {
-    try {
-      return { ok: true, value: fs.readFileSync(file, 'utf8').trim() };
-    } catch (err) {
-      return { ok: false, error: err.code || err.message };
-    }
-  };
-
-  for (const root of ['/host/sys/class/powercap', '/sys/class/powercap']) {
-    if (!fs.existsSync(root)) continue;
-    try {
-      for (const name of fs.readdirSync(root)) {
-        if (!/^(intel-rapl|intel-rapl-mmio|amd-rapl):/.test(name)) continue;
-        const dir = path.join(root, name);
-        const zoneName = readSysText(path.join(dir, 'name')) || name;
-        const e = tryRead(path.join(dir, 'energy_uj'));
-        result.powercap.push({
-          zone: name,
-          name: zoneName,
-          readable: e.ok,
-          energyUj: e.ok ? Number(e.value) : null,
-          error: e.ok ? null : e.error
-        });
-      }
-    } catch {}
-    break;
-  }
-
-  for (const root of ['/host/sys/class/hwmon', '/sys/class/hwmon']) {
-    if (!fs.existsSync(root)) continue;
-    try {
-      for (const d of fs.readdirSync(root)) {
-        const dir = path.join(root, d);
-        const chip = readSysText(path.join(dir, 'name')) || d;
-        const files = fs.readdirSync(dir).filter((f) => /^power\d+_(input|average)$/.test(f));
-        for (const f of files) {
-          const v = tryRead(path.join(dir, f));
-          result.hwmon.push({
-            chip,
-            sensor: f,
-            watts: v.ok ? Math.round((Number(v.value) / 1_000_000) * 100) / 100 : null,
-            error: v.ok ? null : v.error
-          });
-        }
-      }
-    } catch {}
-    break;
-  }
-
-  for (const root of ['/host/sys/class/power_supply', '/sys/class/power_supply']) {
-    if (!fs.existsSync(root)) continue;
-    try {
-      for (const d of fs.readdirSync(root)) {
-        const dir = path.join(root, d);
-        const type = readSysText(path.join(dir, 'type')) || '?';
-        const status = readSysText(path.join(dir, 'status')) || '—';
-        const pNow = readSysNumber(path.join(dir, 'power_now'));
-        const cNow = readSysNumber(path.join(dir, 'current_now'));
-        const vNow = readSysNumber(path.join(dir, 'voltage_now'));
-        result.powerSupply.push({
-          device: d,
-          type,
-          status,
-          powerNowWatts: pNow !== null ? Math.round((pNow / 1_000_000) * 100) / 100 : null,
-          calcWatts: cNow !== null && vNow !== null ? Math.round(((cNow * vNow) / 1e12) * 100) / 100 : null
-        });
-      }
-    } catch {}
-    break;
-  }
-  return result;
 }
 
 function collectSystemMetrics(customServerName, powerConfig = null) {
@@ -808,5 +749,6 @@ module.exports = {
   collectSystemMetrics,
   triggerHostPower,
   getHostNetworkAddresses,
-  diagnosePowerSensors
+  diagnosePowerSensors,
+  getPowerEstimate
 };

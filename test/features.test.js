@@ -65,3 +65,10 @@ test('signalHostProcess schützt PID 1, eigene PID und ungültige Signale', () =
     else process.env.ALLOW_DOCKER_CONTROL = prev;
   }
 });
+
+const { getPowerEstimate } = require('../src/collectors/system');
+
+test('getPowerEstimate liefert bei 3.5% CPU keinen unrealistischen Takt-Aufschlag mehr', () => {
+  const res = getPowerEstimate(3.5, { idleWatts: 8, maxWatts: 45, kwhPriceEur: 0.32 });
+  assert.ok(res.watts >= 6 && res.watts <= 12, `Erwartet 6..12 W, bekam ${res.watts} W`);
+});
