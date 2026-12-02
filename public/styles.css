@@ -3649,23 +3649,19 @@ code {
   }
   #files-tbody .table-actions-row {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: flex-start;
-    gap: 6px;
+    gap: 5px;
     width: 100%;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    padding-bottom: 2px;
   }
   #files-tbody .table-actions-row::-webkit-scrollbar {
     display: none;
   }
   #files-tbody .table-actions-row > * {
     flex: 0 0 auto;
-    min-height: 32px;
-    padding: 4px 10px;
-    font-size: 12px;
+    min-height: 30px;
+    padding: 4px 9px;
+    font-size: 11.5px;
   }
   .file-entry-btn {
     text-align: left;
@@ -3971,5 +3967,42 @@ table:has(> #docker-full-tbody) td {
     padding: 0;
     text-align: left;
     min-width: 0;
+  }
+}
+
+@media (max-width: 680px) {
+  table:has(> #trash-tbody) thead,
+  table:has(> #shares-tbody) thead {
+    display: none;
+  }
+  table:has(> #trash-tbody),
+  table:has(> #shares-tbody),
+  #trash-tbody,
+  #shares-tbody {
+    display: block;
+    width: 100%;
+  }
+  #trash-tbody tr,
+  #shares-tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #trash-tbody td,
+  #shares-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    text-align: left;
+    min-width: 0;
+    word-break: break-word;
+  }
+  #trash-tbody .table-actions-row,
+  #shares-tbody .table-actions-row {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
   }
 }
