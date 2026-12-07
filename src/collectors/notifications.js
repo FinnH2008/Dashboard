@@ -5,9 +5,45 @@ const { loadOrCreateVapidKeys, sendWebPush } = require('../webpush');
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const NOTIF_FILE = path.join(DATA_DIR, 'notifications.json');
 
+const RULE_DEFINITIONS = {
+  batteryLow:       { label: 'Akku niedrig (Entladen)',     unit: '%',   defaultThreshold: 25, defaultLevel: 'auto' },
+  acPowerLost:      { label: 'Stromausfall / Netzteil',     unit: null,  defaultThreshold: null, defaultLevel: 'auto' },
+  smart:            { label: 'SMART / Sektor- / Wear-Alarm',unit: '%',   defaultThreshold: 15, defaultLevel: 'crit' },
+  diskMissing:      { label: 'Festplatte ausgehängt/fehlt', unit: null,  defaultThreshold: null, defaultLevel: 'crit' },
+  diskFull:         { label: 'Laufwerk fast voll',          unit: '%',   defaultThreshold: 90, defaultLevel: 'auto' },
+  diskSpike:        { label: 'Plötzliches Speicherwachstum',unit: '%',   defaultThreshold: 5,  defaultLevel: 'warn' },
+  diskTemp:         { label: 'Hohe Festplatten-Temperatur', unit: '°C',  defaultThreshold: 55, defaultLevel: 'auto' },
+  cpuTemp:          { label: 'Hohe CPU-Temperatur',         unit: '°C',  defaultThreshold: 82, defaultLevel: 'auto' },
+  cpuHigh:          { label: 'CPU-Dauerlast (≥ 45s)',       unit: '%',   defaultThreshold: 90, defaultLevel: 'auto' },
+  ramHigh:          { label: 'Hohe RAM-Auslastung',         unit: '%',   defaultThreshold: 88, defaultLevel: 'auto' },
+  containerDown:    { label: 'Container Stop / OOM / Health',unit: null, defaultThreshold: null, defaultLevel: 'auto' },
+  containerUpdates: { label: 'Container-Updates verfügbar', unit: null,  defaultThreshold: null, defaultLevel: 'ok' },
+  watchdog:         { label: 'Watchdog / SSL-Events',       unit: null,  defaultThreshold: null, defaultLevel: 'auto' },
+  sshBruteForce:    { label: 'SSH-Fehlversuche / Bans',     unit: '×',   defaultThreshold: 10, defaultLevel: 'warn' }
+};
+
+function buildDefaultRules() {
+  const out = {};
+  for (const [id, def] of Object.entries(RULE_DEFINITIONS)) {
+    out[id] = {
+      enabled: id !== 'containerUpdates',
+      threshold: def.defaultThreshold,
+      channels: ['all'],
+      levelOverride: 'auto'
+    };
+  }
+  return out;
+}
+
 const DEFAULT_CONFIG = {
   enabled: false,
   cooldownMinutes: 30,
+  quietHours: {
+    enabled: false,
+    start: '23:00',
+    end: '07:00',
+    allowCritical: true
+  },
   triggers: {
     smart: true,
     diskFull: true,
@@ -21,29 +57,15 @@ const DEFAULT_CONFIG = {
     containerDown: true,
     containerUpdates: false,
     diskMissing: true,
-    diskSpike: true
+    diskSpike: true,
+    sshBruteForce: true
   },
+  rules: buildDefaultRules(),
   channels: {
-    ntfy: {
-      enabled: false,
-      url: 'https://ntfy.sh',
-      topic: '',
-      token: ''
-    },
-    discord: {
-      enabled: false,
-      webhookUrl: ''
-    },
-    telegram: {
-      enabled: false,
-      botToken: '',
-      chatId: ''
-    },
-    webhook: {
-      enabled: false,
-      url: '',
-      secret: ''
-    }
+    ntfy: { enabled: false, url: 'https://ntfy.sh', topic: '', token: '' },
+    discord: { enabled: false, webhookUrl: '' },
+    telegram: { enabled: false, botToken: '', chatId: '' },
+    webhook: { enabled: false, url: '', secret: '' }
   },
   pushSubscriptions: [],
   history: []
@@ -102,7 +124,10 @@ function saveNotificationData(data) {
   const clean = {
     enabled: Boolean(data.enabled),
     cooldownMinutes: Math.max(1, Math.min(1440, Number(data.cooldownMinutes) || 30)),
+    quietHours: data.quietHours,
     triggers: data.triggers,
+    rules: data.rules,
+    ruleDefinitions: RULE_DEFINITIONS,
     channels: data.channels,
     history: (data.history || []).slice(0, 40)
   };
@@ -189,11 +214,44 @@ function saveNotificationConfig(patch = {}) {
     }
   };
 
+  const nextQuietHours = {
+    enabled: patch.quietHours?.enabled !== undefined ? Boolean(patch.quietHours.enabled) : current.quietHours.enabled,
+    start: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.start || '')) ? patch.quietHours.start : current.quietHours.start,
+    end: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.end || '')) ? patch.quietHours.end : current.quietHours.end,
+    allowCritical: patch.quietHours?.allowCritical !== undefined ? Boolean(patch.quietHours.allowCritical) : current.quietHours.allowCritical
+  };
+
+  const nextRules = { ...current.rules };
+  const validChannels = new Set(['all', 'pwa', 'ntfy', 'discord', 'telegram', 'webhook']);
+  for (const id of Object.keys(RULE_DEFINITIONS)) {
+    const curR = current.rules[id] || buildDefaultRules()[id];
+    const inR = patch.rules?.[id];
+    const trigVal = patch.triggers?.[id];
+    const enabled = inR?.enabled !== undefined ? Boolean(inR.enabled) : (trigVal !== undefined ? Boolean(trigVal) : curR.enabled);
+    const thr = inR?.threshold !== undefined && inR.threshold !== null && Number.isFinite(Number(inR.threshold))
+      ? Number(inR.threshold)
+      : curR.threshold;
+    const chList = Array.isArray(inR?.channels)
+      ? inR.channels.filter((c) => validChannels.has(c))
+      : curR.channels;
+    const lvl = ['auto', 'ok', 'warn', 'crit'].includes(inR?.levelOverride) ? inR.levelOverride : curR.levelOverride;
+    nextRules[id] = {
+      enabled,
+      threshold: thr,
+      channels: chList.length ? chList : ['all'],
+      levelOverride: lvl || 'auto'
+    };
+    nextTriggers[id] = enabled;
+  }
+
   saveNotificationData({
     enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
     cooldownMinutes: patch.cooldownMinutes !== undefined ? Math.max(1, Math.min(1440, Number(patch.cooldownMinutes) || 30)) : current.cooldownMinutes,
+    quietHours: nextQuietHours,
     triggers: nextTriggers,
+    rules: nextRules,
     channels: nextChannels,
+    pushSubscriptions: current.pushSubscriptions,
     history: current.history
   });
 
@@ -245,11 +303,13 @@ async function dispatchSingleChannel(name, fn) {
   }
 }
 
-async function sendToEnabledChannels(config, { title, message, level = 'warn', source = 'system' }) {
+async function sendToEnabledChannels(config, { title, message, level = 'warn', source = 'system', allowedChannels = ['all'] }) {
+  const allowAll = !Array.isArray(allowedChannels) || allowedChannels.length === 0 || allowedChannels.includes('all');
+  const wants = (ch) => allowAll || allowedChannels.includes(ch);
   const tasks = [];
   const emoji = level === 'crit' ? '🚨' : level === 'ok' ? '✅' : '⚠️';
 
-  if (config.channels.ntfy.enabled && isValidHttpUrl(config.channels.ntfy.url) && config.channels.ntfy.topic) {
+  if (wants('ntfy') && config.channels.ntfy.enabled && isValidHttpUrl(config.channels.ntfy.url) && config.channels.ntfy.topic) {
     const endpoint = `${config.channels.ntfy.url.replace(/\/+$/, '')}/${encodeURIComponent(config.channels.ntfy.topic)}`;
     const headers = {
       Title: title,
@@ -272,7 +332,7 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
     );
   }
 
-  if (config.channels.discord.enabled && isValidHttpUrl(config.channels.discord.webhookUrl)) {
+  if (wants('discord') && config.channels.discord.enabled && isValidHttpUrl(config.channels.discord.webhookUrl)) {
     const color = level === 'crit' ? 0xff453a : level === 'ok' ? 0x30d158 : 0xff9f0a;
     tasks.push(
       dispatchSingleChannel('discord', async () => {
@@ -298,7 +358,7 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
     );
   }
 
-  if (config.channels.telegram.enabled && config.channels.telegram.botToken && config.channels.telegram.chatId) {
+  if (wants('telegram') && config.channels.telegram.enabled && config.channels.telegram.botToken && config.channels.telegram.chatId) {
     const tgUrl = `https://api.telegram.org/bot${encodeURIComponent(config.channels.telegram.botToken)}/sendMessage`;
     tasks.push(
       dispatchSingleChannel('telegram', async () => {
@@ -316,7 +376,7 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
     );
   }
 
-  if (config.channels.webhook.enabled && isValidHttpUrl(config.channels.webhook.url)) {
+  if (wants('webhook') && config.channels.webhook.enabled && isValidHttpUrl(config.channels.webhook.url)) {
     const headers = { 'Content-Type': 'application/json' };
     if (config.channels.webhook.secret) {
       const secretVal = String(config.channels.webhook.secret).trim();
@@ -344,7 +404,7 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
   }
 
   const subs = Array.isArray(config.pushSubscriptions) ? config.pushSubscriptions : [];
-  if (subs.length > 0) {
+  if (wants('pwa') && subs.length > 0) {
     const keys = loadOrCreateVapidKeys();
     tasks.push(
       dispatchSingleChannel(`pwa-push (${subs.length})`, async () => {
@@ -389,18 +449,45 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
   return results;
 }
 
+function isInQuietHours(qh, nowDate = new Date()) {
+  if (!qh?.enabled || !qh.start || !qh.end) return false;
+  const toMin = (hhmm) => {
+    const [h, m] = String(hhmm).split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+  const cur = nowDate.getHours() * 60 + nowDate.getMinutes();
+  const st = toMin(qh.start);
+  const en = toMin(qh.end);
+  if (st <= en) return cur >= st && cur < en;
+  return cur >= st || cur < en; // über Mitternacht (z. B. 23:00 - 07:00)
+}
+
 async function notifyWithCooldown(triggerType, key, title, message, level = 'warn', source = 'system') {
   const config = loadNotificationData();
-  if (!config.enabled) return [];
-  if (triggerType && config.triggers && config.triggers[triggerType] === false) return [];
+  if (!config.enabled) return { skipped: true, reason: 'disabled' };
 
-  const cooldownMs = (config.cooldownMinutes || 30) * 60 * 1000;
+  const rule = config.rules?.[triggerType];
+  const ruleEnabled = rule ? rule.enabled : config.triggers?.[triggerType] !== false;
+  if (triggerType && !ruleEnabled) return { skipped: true, reason: 'trigger_disabled' };
+
+  const effectiveLevel = rule?.levelOverride && rule.levelOverride !== 'auto' ? rule.levelOverride : level;
+  if (isInQuietHours(config.quietHours) && !(config.quietHours.allowCritical && effectiveLevel === 'crit')) {
+    return { skipped: true, reason: 'quiet_hours' };
+  }
+
+  const cooldownMs = Math.max(1, Number(config.cooldownMinutes) || 30) * 60 * 1000;
   const now = Date.now();
   const prev = lastSentByKey.get(key) || 0;
-  if (now - prev < cooldownMs) return [];
-
+  if (now - prev < cooldownMs) return { skipped: true, reason: 'cooldown' };
   lastSentByKey.set(key, now);
-  return await sendToEnabledChannels(config, { title, message, level, source });
+
+  return await sendToEnabledChannels(config, {
+    title,
+    message,
+    level: effectiveLevel,
+    source,
+    allowedChannels: rule?.channels || ['all']
+  });
 }
 
 async function notifyWatchdogEvent(key, title, message, level = 'warn') {
@@ -423,8 +510,10 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
   const bat = snapshot?.system?.battery;
   if (bat) {
     const isDischarging = String(bat.status || '').toLowerCase() === 'discharging';
-    if (config.triggers.batteryLow && isDischarging && Number.isFinite(bat.capacityPercent) && bat.capacityPercent <= 25) {
-      const crit = bat.capacityPercent <= 12;
+    const batThr = Number(config.rules?.batteryLow?.threshold ?? 25);
+    const batCrit = Math.max(5, Math.min(batThr - 5, 12));
+    if (config.rules?.batteryLow?.enabled !== false && isDischarging && Number.isFinite(bat.capacityPercent) && bat.capacityPercent <= batThr) {
+      const crit = bat.capacityPercent <= batCrit;
       const eta = bat.timeRemainingMin ? ` · Restzeit ca. ${bat.timeRemainingMin} Min.` : '';
       notifyWithCooldown(
         'batteryLow',
@@ -462,7 +551,8 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
 
   // 2. CPU-Temperatur & Dauerlast
   const cpuTemp = snapshot?.system?.cpu?.temperatureCelsius ?? snapshot?.system?.cpu?.tempC;
-  if (config.triggers.cpuTemp && Number.isFinite(cpuTemp) && cpuTemp >= 82) {
+  const cpuTempThr = Number(config.rules?.cpuTemp?.threshold ?? 82);
+  if (config.rules?.cpuTemp?.enabled !== false && Number.isFinite(cpuTemp) && cpuTemp >= cpuTempThr) {
     notifyWithCooldown(
       'cpuTemp',
       'sys:cpu-temp',
@@ -474,8 +564,9 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
   }
 
   const cpuPct = snapshot?.system?.cpu?.usagePercent;
-  if (config.triggers.cpuHigh && Number.isFinite(cpuPct)) {
-    if (cpuPct >= 90) {
+  const cpuHighThr = Number(config.rules?.cpuHigh?.threshold ?? 90);
+  if (config.rules?.cpuHigh?.enabled !== false && Number.isFinite(cpuPct)) {
+    if (cpuPct >= cpuHighThr) {
       consecutiveHighCpu += 1;
       if (consecutiveHighCpu >= 3) {
         notifyWithCooldown(
@@ -494,7 +585,8 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
 
   // 3. RAM-Auslastung
   const ramPct = snapshot?.system?.memory?.usedPercent;
-  if (config.triggers.ramHigh && Number.isFinite(ramPct) && ramPct >= 88) {
+  const ramThr = Number(config.rules?.ramHigh?.threshold ?? 88);
+  if (config.rules?.ramHigh?.enabled !== false && Number.isFinite(ramPct) && ramPct >= ramThr) {
     const crit = ramPct >= 95;
     notifyWithCooldown(
       'ramHigh',
@@ -546,7 +638,8 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
     dt.prevBadSectors.set(d.device, badSectors);
 
     const prevPct = dt.prevUsedPct.get(d.mountpoint);
-    if (config.triggers.diskSpike && Number.isFinite(prevPct) && Number.isFinite(d.usedPercent) && d.usedPercent - prevPct >= 5) {
+    const diskSpikeThr = Number(config.rules?.diskSpike?.threshold ?? 5);
+    if (config.rules?.diskSpike?.enabled !== false && Number.isFinite(prevPct) && Number.isFinite(d.usedPercent) && d.usedPercent - prevPct >= diskSpikeThr) {
       notifyWithCooldown(
         'diskSpike',
         `disk:spike:${d.mountpoint}`,
@@ -557,7 +650,7 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
       ).catch(() => {});
     }
     if (Number.isFinite(d.usedPercent)) dt.prevUsedPct.set(d.mountpoint, d.usedPercent);
-    if (config.triggers.smart && (smartFailed || badSectors > 0 || (Number.isFinite(lt.remainingLifePct) && lt.remainingLifePct <= 15))) {
+    if (config.triggers.smart && (smartFailed || badSectors > 0 || (Number.isFinite(lt.remainingLifePct) && lt.remainingLifePct <= Number(config.rules?.smart?.threshold ?? 15)))) {
       const reason = smartFailed
         ? 'SMART meldet kritischen Zustand'
         : badSectors > 0
@@ -574,7 +667,8 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
     }
 
     const dTemp = d.temperatureCelsius ?? d.tempC;
-    if (config.triggers.diskTemp && Number.isFinite(dTemp) && dTemp >= 55) {
+    const diskTempThr = Number(config.rules?.diskTemp?.threshold ?? 55);
+    if (config.rules?.diskTemp?.enabled !== false && Number.isFinite(dTemp) && dTemp >= diskTempThr) {
       notifyWithCooldown(
         'diskTemp',
         `disk:temp:${d.device}`,
@@ -585,7 +679,8 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
       ).catch(() => {});
     }
 
-    if (config.triggers.diskFull && Number.isFinite(d.usedPercent) && d.usedPercent >= 90) {
+    const diskFullThr = Number(config.rules?.diskFull?.threshold ?? 90);
+    if (config.rules?.diskFull?.enabled !== false && Number.isFinite(d.usedPercent) && d.usedPercent >= diskFullThr) {
       notifyWithCooldown(
         'diskFull',
         `disk:full:${d.mountpoint}`,
