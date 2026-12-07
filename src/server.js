@@ -770,7 +770,14 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/notifications/push/subscribe') {
       const body = await readJsonBody(req);
-      const resSub = addPushSubscription({ ...body, userAgent: req.headers['user-agent'] || '' });
+      const originHdr = String(req.headers.origin || '').trim();
+      const fwdHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const subject = /^https:\/\//i.test(originHdr)
+        ? originHdr
+        : fwdHost && !/^(localhost|127\.|192\.168\.|10\.|172\.)/.test(fwdHost)
+          ? `https://${fwdHost}`
+          : undefined;
+      const resSub = addPushSubscription({ ...body, ...(subject ? { subject } : {}), userAgent: req.headers['user-agent'] || '' });
       logAuditEvent(req, 'notifications.push.subscribe', 'PWA Push-Benachrichtigungen für Gerät aktiviert.', 'ok');
       return sendJson(res, 200, resSub);
     }

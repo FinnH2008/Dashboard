@@ -110,12 +110,12 @@ function encryptWebPushPayload(subscription, payloadString) {
   return Buffer.concat([salt, rs, idLen, serverPub, encrypted]);
 }
 
-async function sendWebPush(subscription, payloadObj, keys = loadOrCreateVapidKeys()) {
+async function sendWebPush(subscription, payloadObj, keys = loadOrCreateVapidKeys(), subject = undefined) {
   if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
     throw new Error('Ungültige Push-Subscription');
   }
   const body = encryptWebPushPayload(subscription, JSON.stringify(payloadObj));
-  const authHeader = createVapidAuthHeader(subscription.endpoint, keys);
+  const authHeader = createVapidAuthHeader(subscription.endpoint, keys, subject || process.env.VAPID_SUBJECT || 'mailto:homeserver@example.com');
 
   const res = await fetch(subscription.endpoint, {
     method: 'POST',

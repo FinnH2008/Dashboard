@@ -5720,7 +5720,7 @@ import {
         await loadNotificationsState();
       } finally {
         btn.disabled = false;
-        setTimeout(() => { if (msgEl) msgEl.textContent = ''; }, 4000);
+        setTimeout(() => { if (msgEl && !msgEl.textContent.startsWith('Fehler:')) msgEl.textContent = ''; }, 4000);
       }
     });
 

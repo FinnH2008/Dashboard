@@ -288,9 +288,11 @@ function addPushSubscription(sub) {
   const data = loadNotificationData();
   const list = Array.isArray(data.pushSubscriptions) ? data.pushSubscriptions : [];
   const filtered = list.filter((x) => x.endpoint !== sub.endpoint);
+  const subSubject = typeof sub.subject === 'string' && /^(https:\/\/|mailto:)/.test(sub.subject) ? sub.subject.slice(0, 180) : undefined;
   filtered.unshift({
     endpoint: String(sub.endpoint),
     keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) },
+    ...(subSubject ? { subject: subSubject } : {}),
     userAgent: String(sub.userAgent || '').slice(0, 120),
     addedAt: new Date().toISOString()
   });
@@ -436,7 +438,7 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
         await Promise.all(
           subs.map(async (sub) => {
             try {
-              await sendWebPush(sub, { title, body: message, level, source, tag: `${source}:${level}` }, keys);
+              await sendWebPush(sub, { title, body: message, level, source, tag: `${source}:${level}` }, keys, sub.subject);
               okCount += 1;
             } catch (err) {
               lastErr = err;
