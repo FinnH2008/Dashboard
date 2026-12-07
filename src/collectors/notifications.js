@@ -90,6 +90,20 @@ function loadNotificationData() {
     return {
       enabled: Boolean(parsed.enabled),
       cooldownMinutes: Math.max(1, Math.min(1440, Number(parsed.cooldownMinutes) || 30)),
+      quietHours: { ...DEFAULT_CONFIG.quietHours, ...(parsed.quietHours || {}) },
+      rules: Object.fromEntries(
+        Object.keys(RULE_DEFINITIONS).map((id) => {
+          const def = buildDefaultRules()[id];
+          const saved = parsed.rules?.[id] || {};
+          const trigEnabled = parsed.triggers?.[id];
+          return [id, {
+            ...def,
+            ...saved,
+            enabled: saved.enabled !== undefined ? Boolean(saved.enabled) : (trigEnabled !== undefined ? Boolean(trigEnabled) : def.enabled),
+            channels: Array.isArray(saved.channels) && saved.channels.length ? saved.channels : ['all']
+          }];
+        })
+      ),
       triggers: {
         ...DEFAULT_CONFIG.triggers,
         ...(parsed.triggers && typeof parsed.triggers === 'object' ? parsed.triggers : {})
@@ -112,6 +126,7 @@ function loadNotificationData() {
           ...(parsed.channels?.webhook || {})
         }
       },
+      pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions.slice(0, 20) : [],
       history: Array.isArray(parsed.history) ? parsed.history.slice(0, 40) : []
     };
   } catch {
