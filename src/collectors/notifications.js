@@ -16,8 +16,9 @@ const RULE_DEFINITIONS = {
   cpuTemp:          { label: 'Hohe CPU-Temperatur',         unit: '°C',  defaultThreshold: 82, defaultLevel: 'auto' },
   cpuHigh:          { label: 'CPU-Dauerlast (≥ 45s)',       unit: '%',   defaultThreshold: 90, defaultLevel: 'auto' },
   ramHigh:          { label: 'Hohe RAM-Auslastung',         unit: '%',   defaultThreshold: 88, defaultLevel: 'auto' },
-  containerDown:    { label: 'Container Stop / OOM / Health',unit: null, defaultThreshold: null, defaultLevel: 'auto' },
-  containerUpdates: { label: 'Container-Updates verfügbar', unit: null,  defaultThreshold: null, defaultLevel: 'ok' },
+  containerDown:      { label: 'Container Stop / OOM / Health',   unit: null, defaultThreshold: null, defaultLevel: 'auto' },
+  containerLifecycle: { label: 'Container Start / Restart / Neu', unit: null, defaultThreshold: null, defaultLevel: 'ok' },
+  containerUpdates:   { label: 'Container-Updates verfügbar',     unit: null, defaultThreshold: null, defaultLevel: 'ok' },
   watchdog:         { label: 'Watchdog / SSL-Events',       unit: null,  defaultThreshold: null, defaultLevel: 'auto' },
   sshBruteForce:    { label: 'SSH-Fehlversuche / Bans',     unit: '×',   defaultThreshold: 10, defaultLevel: 'warn' }
 };
@@ -26,7 +27,7 @@ function buildDefaultRules() {
   const out = {};
   for (const [id, def] of Object.entries(RULE_DEFINITIONS)) {
     out[id] = {
-      enabled: id !== 'containerUpdates',
+      enabled: true,
       threshold: def.defaultThreshold,
       channels: ['all'],
       levelOverride: 'auto'
@@ -55,7 +56,8 @@ const DEFAULT_CONFIG = {
     ramHigh: true,
     cpuHigh: true,
     containerDown: true,
-    containerUpdates: false,
+    containerLifecycle: true,
+    containerUpdates: true,
     diskMissing: true,
     diskSpike: true,
     sshBruteForce: true
@@ -514,6 +516,10 @@ async function notifyWatchdogEvent(key, title, message, level = 'warn') {
   return await notifyWithCooldown('watchdog', `wd:${key}`, title, message, level, 'watchdog');
 }
 
+async function notifyContainerEvent(triggerType, key, title, message, level = 'ok') {
+  return await notifyWithCooldown(triggerType, `cnt:${key}`, title, message, level, 'docker');
+}
+
 let prevAcOnline = null;
 let consecutiveHighCpu = 0;
 const prevRunningContainers = new Set();
@@ -712,13 +718,37 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
     }
   }
 
-  // 5. Docker-Container (unerwartet gestoppt / unhealthy / OOMKilled / Updates)
+  // 5. Docker-Container (Stop/OOM/Unhealthy, Start/Restart/Neu/Entfernt & Updates)
   const containers = snapshot?.docker?.containers || [];
-  if (config.triggers.containerDown && containers.length > 0) {
+  if (!globalThis.__hsDockerTrack) {
+    globalThis.__hsDockerTrack = { initialized: false, byName: new Map() };
+  }
+  const dk = globalThis.__hsDockerTrack;
+  const downEnabled = config.rules?.containerDown?.enabled !== false;
+  const lifeEnabled = config.rules?.containerLifecycle?.enabled !== false;
+  const currentNames = new Set(containers.map((c) => c.name).filter(Boolean));
+
+  if (containers.length > 0) {
+    if (dk.initialized && lifeEnabled) {
+      for (const [oldName] of dk.byName.entries()) {
+        if (!currentNames.has(oldName)) {
+          notifyWithCooldown(
+            'containerLifecycle',
+            `docker:removed:${oldName}`,
+            `Container entfernt: ${oldName}`,
+            `Container "${oldName}" ist nicht mehr vorhanden.`,
+            'warn',
+            'docker'
+          ).catch(() => {});
+        }
+      }
+    }
+
     for (const c of containers) {
+      const prev = dk.byName.get(c.name);
       if (c.state === 'running') {
         prevRunningContainers.add(c.name);
-        if (c.health === 'unhealthy') {
+        if (downEnabled && c.health === 'unhealthy') {
           notifyWithCooldown(
             'containerDown',
             `docker:unhealthy:${c.name}`,
@@ -728,7 +758,37 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
             'docker'
           ).catch(() => {});
         }
-      } else {
+        if (dk.initialized && lifeEnabled) {
+          if (!prev) {
+            notifyWithCooldown(
+              'containerLifecycle',
+              `docker:created:${c.name}`,
+              `Container gestartet: ${c.name}`,
+              `Neuer Container "${c.name}" (${c.image || ''}) läuft jetzt.`,
+              'ok',
+              'docker'
+            ).catch(() => {});
+          } else if (prev.state !== 'running') {
+            notifyWithCooldown(
+              'containerLifecycle',
+              `docker:up:${c.name}`,
+              `Container wieder aktiv: ${c.name}`,
+              `"${c.name}" läuft wieder (${c.statusText || 'running'}).`,
+              'ok',
+              'docker'
+            ).catch(() => {});
+          } else if (Number.isFinite(c.restartCount) && Number.isFinite(prev.restartCount) && c.restartCount > prev.restartCount) {
+            notifyWithCooldown(
+              'containerLifecycle',
+              `docker:restart:${c.name}:${c.restartCount}`,
+              `Container neu gestartet: ${c.name}`,
+              `"${c.name}" wurde neu gestartet (Restarts: ${c.restartCount}).`,
+              'warn',
+              'docker'
+            ).catch(() => {});
+          }
+        }
+      } else if (downEnabled) {
         if (c.oomKilled) {
           notifyWithCooldown(
             'containerDown',
@@ -738,7 +798,7 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
             'crit',
             'docker'
           ).catch(() => {});
-        } else if (prevRunningContainers.has(c.name)) {
+        } else if (prevRunningContainers.has(c.name) || (prev && prev.state === 'running')) {
           prevRunningContainers.delete(c.name);
           notifyWithCooldown(
             'containerDown',
@@ -751,9 +811,16 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
         }
       }
     }
+
+    const nextMap = new Map();
+    for (const c of containers) {
+      if (c.name) nextMap.set(c.name, { state: c.state, restartCount: c.restartCount ?? 0 });
+    }
+    dk.byName = nextMap;
+    dk.initialized = true;
   }
 
-  if (config.triggers.containerUpdates && containers.length > 0) {
+  if (config.rules?.containerUpdates?.enabled !== false && containers.length > 0) {
     const updatable = containers.filter((c) => c.updateAvailable).map((c) => c.name);
     if (updatable.length > 0) {
       const key = `docker:updates:${updatable.slice(0, 5).join(',')}`;
@@ -798,6 +865,7 @@ module.exports = {
   sendTestNotification,
   notifyWithCooldown,
   notifyWatchdogEvent,
+  notifyContainerEvent,
   evaluateSystemNotifications,
   addPushSubscription,
   removePushSubscription,

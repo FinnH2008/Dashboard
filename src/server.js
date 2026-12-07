@@ -1427,6 +1427,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const override = updateMatch[2] === 'recreate' ? body : null;
       const result = await recreateOrUpdateContainer(containerId, override);
+      notifyContainerEvent('containerUpdates', `updated:${containerId}:${Date.now()}`, `Container aktualisiert: ${result.name || containerId}`, `Update für "${result.name || containerId}" erfolgreich abgeschlossen.`, 'ok').catch(() => {});
       logAuditEvent(req, `docker.${updateMatch[2]}`, `Container "${result.name}" (${result.image}) neu erstellt/aktualisiert.`, 'info');
       return sendJson(res, 200, result);
     }
