@@ -4173,3 +4173,15 @@ table:has(> #docker-full-tbody) td {
     padding: 4px 9px;
   }
 }
+
+/* Akku-Kachel: Desktop sauber in einer Reihe, auf Handy direkt unter CPU & kein Topbar-Chip */
+@media (min-width: 1181px) {
+  .kpi-grid:has(#kpi-battery-card:not(.hidden)) {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+@media (max-width: 680px) {
+  #topbar-battery-chip {
+    display: none !important;
+  }
+}
