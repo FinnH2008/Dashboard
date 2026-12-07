@@ -225,7 +225,7 @@ function saveNotificationConfig(patch = {}) {
   const nextRules = { ...current.rules };
   const validChannels = new Set(['all', 'pwa', 'ntfy', 'discord', 'telegram', 'webhook']);
   for (const id of Object.keys(RULE_DEFINITIONS)) {
-    const curR = current.rules[id] || buildDefaultRules()[id];
+    const curR = current.rules?.[id] || buildDefaultRules()[id];
     const inR = patch.rules?.[id];
     const trigVal = patch.triggers?.[id];
     const enabled = inR?.enabled !== undefined ? Boolean(inR.enabled) : (trigVal !== undefined ? Boolean(trigVal) : curR.enabled);
@@ -779,5 +779,8 @@ module.exports = {
   sendTestNotification,
   notifyWithCooldown,
   notifyWatchdogEvent,
-  evaluateSystemNotifications
+  evaluateSystemNotifications,
+  addPushSubscription,
+  removePushSubscription,
+  isInQuietHours
 };
