@@ -3955,21 +3955,56 @@ import {
 
     document.getElementById('notif-enabled').checked = Boolean(data.enabled);
     document.getElementById('notif-cooldown').value = Number(data.cooldownMinutes) || 30;
-    const trig = data.triggers || {};
-    document.getElementById('notif-trig-smart').checked = trig.smart !== false;
-    document.getElementById('notif-trig-diskfull').checked = trig.diskFull !== false;
-    document.getElementById('notif-trig-cputemp').checked = trig.cpuTemp !== false;
-    document.getElementById('notif-trig-disktemp').checked = trig.diskTemp !== false;
-    document.getElementById('notif-trig-watchdog').checked = trig.watchdog !== false;
-    if (document.getElementById('notif-trig-batterylow')) document.getElementById('notif-trig-batterylow').checked = trig.batteryLow !== false;
-    if (document.getElementById('notif-trig-aclost')) document.getElementById('notif-trig-aclost').checked = trig.acPowerLost !== false;
-    if (document.getElementById('notif-trig-ramhigh')) document.getElementById('notif-trig-ramhigh').checked = trig.ramHigh !== false;
-    if (document.getElementById('notif-trig-cpuhigh')) document.getElementById('notif-trig-cpuhigh').checked = trig.cpuHigh !== false;
-    if (document.getElementById('notif-trig-containerdown')) document.getElementById('notif-trig-containerdown').checked = trig.containerDown !== false;
-    if (document.getElementById('notif-trig-containerupdates')) document.getElementById('notif-trig-containerupdates').checked = trig.containerUpdates === true;
-    if (document.getElementById('notif-trig-diskmissing')) document.getElementById('notif-trig-diskmissing').checked = trig.diskMissing !== false;
-    if (document.getElementById('notif-trig-diskspike')) document.getElementById('notif-trig-diskspike').checked = trig.diskSpike !== false;
-    refreshPwaPushUi(data.pushSubscriptionCount || 0);
+    const qh = data.quietHours || {};
+    if (document.getElementById('notif-qh-enabled')) document.getElementById('notif-qh-enabled').checked = Boolean(qh.enabled);
+    if (document.getElementById('notif-qh-start')) document.getElementById('notif-qh-start').value = qh.start || '23:00';
+    if (document.getElementById('notif-qh-end')) document.getElementById('notif-qh-end').value = qh.end || '07:00';
+    if (document.getElementById('notif-qh-crit')) document.getElementById('notif-qh-crit').checked = qh.allowCritical !== false;
+
+    const rulesBox = document.getElementById('notif-rules-container');
+    const defs = data.ruleDefinitions || {};
+    const rules = data.rules || {};
+    const CHANNELS = [
+      { id: 'all', label: 'Alle' },
+      { id: 'pwa', label: 'PWA' },
+      { id: 'ntfy', label: 'ntfy' },
+      { id: 'telegram', label: 'Telegram' },
+      { id: 'discord', label: 'Discord' },
+      { id: 'webhook', label: 'Webhook' }
+    ];
+    if (rulesBox) {
+      rulesBox.innerHTML = Object.entries(defs)
+        .map(([id, def]) => {
+          const r = rules[id] || { enabled: true, threshold: def.defaultThreshold, channels: ['all'], levelOverride: 'auto' };
+          const activeCh = new Set(Array.isArray(r.channels) && r.channels.length ? r.channels : ['all']);
+          const thrHtml = def.unit
+            ? `<label class="notif-thr-wrap"><span>ab</span><input type="number" class="input-sm mono notif-thr-input" data-rule-thr="${escapeHtml(id)}" value="${escapeHtml(String(r.threshold ?? def.defaultThreshold ?? ''))}" /><span>${escapeHtml(def.unit)}</span></label>`
+            : '';
+          const chipsHtml = CHANNELS.map((ch) =>
+            `<button type="button" class="notif-ch-chip${activeCh.has(ch.id) ? ' active' : ''}" data-rule-ch="${escapeHtml(id)}" data-ch-id="${ch.id}">${ch.label}</button>`
+          ).join('');
+          return `
+            <div class="notif-rule-row" data-rule-row="${escapeHtml(id)}">
+              <label class="notif-rule-main">
+                <input type="checkbox" data-rule-en="${escapeHtml(id)}"${r.enabled !== false ? ' checked' : ''} />
+                <span>${escapeHtml(def.label)}</span>
+              </label>
+              <div class="notif-rule-controls">
+                ${thrHtml}
+                <select class="input-sm" data-rule-lvl="${escapeHtml(id)}" aria-label="Dringlichkeit für ${escapeHtml(def.label)}">
+                  <option value="auto"${r.levelOverride === 'auto' ? ' selected' : ''}>Auto</option>
+                  <option value="ok"${r.levelOverride === 'ok' ? ' selected' : ''}>Info</option>
+                  <option value="warn"${r.levelOverride === 'warn' ? ' selected' : ''}>Warnung</option>
+                  <option value="crit"${r.levelOverride === 'crit' ? ' selected' : ''}>Kritisch</option>
+                </select>
+                <div class="notif-ch-chips">${chipsHtml}</div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+        refreshPwaPushUi(data.pushSubscriptionCount || 0);
 
     const ch = data.channels || {};
     document.getElementById('notif-ntfy-enabled').checked = Boolean(ch.ntfy?.enabled);
@@ -5505,6 +5540,22 @@ import {
     document.getElementById('btn-refresh-automation').addEventListener('click', loadAutomationState);
 
     // Push Notifications
+    document.getElementById('notif-rules-container')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rule-ch]');
+      if (!btn) return;
+      const ch = btn.dataset.chId;
+      const row = btn.closest('[data-rule-row]');
+      if (!row) return;
+      const allBtn = row.querySelector('[data-ch-id="all"]');
+      if (ch === 'all') {
+        row.querySelectorAll('[data-rule-ch]').forEach((b) => b.classList.toggle('active', b.dataset.chId === 'all'));
+      } else {
+        btn.classList.toggle('active');
+        allBtn?.classList.remove('active');
+        const anySpecific = [...row.querySelectorAll('[data-rule-ch]:not([data-ch-id="all"]).active')].length > 0;
+        if (!anySpecific) allBtn?.classList.add('active');
+      }
+    });
     document.getElementById('form-notifications')?.addEventListener('submit', async (e) => {
       e.preventDefault();
       const msgEl = document.getElementById('notif-save-msg');
@@ -5516,21 +5567,23 @@ import {
       const payload = {
         enabled: document.getElementById('notif-enabled').checked,
         cooldownMinutes: Number(document.getElementById('notif-cooldown').value) || 30,
-        triggers: {
-          smart: document.getElementById('notif-trig-smart').checked,
-          diskFull: document.getElementById('notif-trig-diskfull').checked,
-          cpuTemp: document.getElementById('notif-trig-cputemp').checked,
-          diskTemp: document.getElementById('notif-trig-disktemp').checked,
-          watchdog: document.getElementById('notif-trig-watchdog').checked,
-          batteryLow: document.getElementById('notif-trig-batterylow')?.checked ?? true,
-          acPowerLost: document.getElementById('notif-trig-aclost')?.checked ?? true,
-          ramHigh: document.getElementById('notif-trig-ramhigh')?.checked ?? true,
-          cpuHigh: document.getElementById('notif-trig-cpuhigh')?.checked ?? true,
-          containerDown: document.getElementById('notif-trig-containerdown')?.checked ?? true,
-          containerUpdates: document.getElementById('notif-trig-containerupdates')?.checked ?? false,
-          diskMissing: document.getElementById('notif-trig-diskmissing')?.checked ?? true,
-          diskSpike: document.getElementById('notif-trig-diskspike')?.checked ?? true
+        quietHours: {
+          enabled: document.getElementById('notif-qh-enabled')?.checked ?? false,
+          start: document.getElementById('notif-qh-start')?.value || '23:00',
+          end: document.getElementById('notif-qh-end')?.value || '07:00',
+          allowCritical: document.getElementById('notif-qh-crit')?.checked ?? true
         },
+        rules: Object.fromEntries(
+          [...document.querySelectorAll('[data-rule-row]')].map((row) => {
+            const id = row.dataset.ruleRow;
+            const en = row.querySelector(`[data-rule-en="${id}"]`)?.checked ?? true;
+            const thrEl = row.querySelector(`[data-rule-thr="${id}"]`);
+            const thr = thrEl ? Number(thrEl.value) : null;
+            const lvl = row.querySelector(`[data-rule-lvl="${id}"]`)?.value || 'auto';
+            const chs = [...row.querySelectorAll(`[data-rule-ch="${id}"].active`)].map((b) => b.dataset.chId);
+            return [id, { enabled: en, threshold: Number.isFinite(thr) ? thr : null, levelOverride: lvl, channels: chs.length ? chs : ['all'] }];
+          })
+        ),
         channels: {
           ntfy: {
             enabled: document.getElementById('notif-ntfy-enabled').checked,

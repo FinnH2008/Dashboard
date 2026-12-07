@@ -1541,21 +1541,23 @@
               </div>
             </div>
 
-            <div style="display:flex;gap:14px;flex-wrap:wrap;">
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-batterylow" checked /> Akku niedrig (&le; 25% / 12%)</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-aclost" checked /> Stromausfall / Netzteil getrennt</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-smart" checked /> SMART / Sektoren / Verschlei&szlig;</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-diskfull" checked /> Laufwerk &ge; 90%</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-diskmissing" checked /> Festplatte ausgeh&auml;ngt / fehlt</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-diskspike" checked /> Pl&ouml;tzliches Speicherwachstum (&ge; 5%)</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-cputemp" checked /> CPU &ge; 82 °C</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-disktemp" checked /> Platte &ge; 55 °C</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-ramhigh" checked /> RAM &ge; 88%</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-cpuhigh" checked /> CPU-Dauerlast (&ge; 90%)</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-containerdown" checked /> Container gestoppt / OOM / Unhealthy</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-containerupdates" /> Container-Updates verf&uuml;gbar</label>
-              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-watchdog" checked /> Watchdog-Neustart</label>
+            <div class="notif-quiet-box">
+              <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;">
+                <input type="checkbox" id="notif-qh-enabled" />
+                Ruhezeit aktiv
+              </label>
+              <div class="notif-quiet-times">
+                <input type="time" id="notif-qh-start" class="input-sm mono" value="23:00" aria-label="Ruhezeit Start" />
+                <span class="muted-text">bis</span>
+                <input type="time" id="notif-qh-end" class="input-sm mono" value="07:00" aria-label="Ruhezeit Ende" />
+              </div>
+              <label style="display:flex;align-items:center;gap:6px;font-size:12px;">
+                <input type="checkbox" id="notif-qh-crit" checked />
+                Notf&auml;lle (Kritisch) trotzdem senden
+              </label>
             </div>
+
+            <div class="notif-rules-list" id="notif-rules-container"></div>
 
             <div class="notif-channels-grid">
               <div class="notif-channel-box">

@@ -52,3 +52,27 @@ test('evaluateSystemNotifications läuft fehlerfrei mit Akku-, RAM-, Disk- und D
     )
   );
 });
+
+test('isInQuietHours erkennt Zeitfenster inkl. Mitternachtswechsel korrekt', () => {
+  const qh = { enabled: true, start: '23:00', end: '07:00' };
+  assert.equal(notif.isInQuietHours(qh, new Date('2026-01-01T23:30:00')), true);
+  assert.equal(notif.isInQuietHours(qh, new Date('2026-01-01T03:15:00')), true);
+  assert.equal(notif.isInQuietHours(qh, new Date('2026-01-01T14:00:00')), false);
+  assert.equal(notif.isInQuietHours({ enabled: false, start: '23:00', end: '07:00' }, new Date('2026-01-01T03:00:00')), false);
+});
+
+test('saveNotificationConfig speichert individuelle Regel-Schwellwerte, Kanäle und Ruhezeit', () => {
+  const saved = notif.saveNotificationConfig({
+    quietHours: { enabled: true, start: '22:30', end: '06:30', allowCritical: true },
+    rules: {
+      batteryLow: { enabled: true, threshold: 30, channels: ['pwa', 'telegram'], levelOverride: 'crit' },
+      containerUpdates: { enabled: true, channels: ['discord'], levelOverride: 'ok' }
+    }
+  });
+  assert.equal(saved.quietHours.enabled, true);
+  assert.equal(saved.quietHours.start, '22:30');
+  assert.equal(saved.rules.batteryLow.threshold, 30);
+  assert.deepEqual(saved.rules.batteryLow.channels, ['pwa', 'telegram']);
+  assert.equal(saved.rules.batteryLow.levelOverride, 'crit');
+  assert.deepEqual(saved.rules.containerUpdates.channels, ['discord']);
+});

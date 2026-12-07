@@ -214,11 +214,12 @@ function saveNotificationConfig(patch = {}) {
     }
   };
 
+  const curQh = current.quietHours || DEFAULT_CONFIG.quietHours;
   const nextQuietHours = {
-    enabled: patch.quietHours?.enabled !== undefined ? Boolean(patch.quietHours.enabled) : current.quietHours.enabled,
-    start: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.start || '')) ? patch.quietHours.start : current.quietHours.start,
-    end: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.end || '')) ? patch.quietHours.end : current.quietHours.end,
-    allowCritical: patch.quietHours?.allowCritical !== undefined ? Boolean(patch.quietHours.allowCritical) : current.quietHours.allowCritical
+    enabled: patch.quietHours?.enabled !== undefined ? Boolean(patch.quietHours.enabled) : Boolean(curQh.enabled),
+    start: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.start || '')) ? patch.quietHours.start : (curQh.start || '23:00'),
+    end: /^\d{2}:\d{2}$/.test(String(patch.quietHours?.end || '')) ? patch.quietHours.end : (curQh.end || '07:00'),
+    allowCritical: patch.quietHours?.allowCritical !== undefined ? Boolean(patch.quietHours.allowCritical) : (curQh.allowCritical !== false)
   };
 
   const nextRules = { ...current.rules };
