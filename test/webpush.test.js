@@ -64,3 +64,56 @@ test('encryptWebPushPayload lässt sich nach RFC 8291 aes128gcm entschlüsseln',
   assert.equal(plain[plain.length - 1], 0x02);
   assert.equal(plain.subarray(0, plain.length - 1).toString('utf8'), payload);
 });
+
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+
+test('Server Web-Push Endpunkte (VAPID-Key, Subscribe, Unsubscribe) funktionieren End-to-End', async () => {
+  const port = 3198;
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'hs-wp-srv-'));
+  const proc = spawn('node', ['src/server.js'], {
+    cwd: path.resolve(__dirname, '..'),
+    env: { ...process.env, PORT: String(port), DATA_DIR: tmpData, MEDIA_PATHS: tmpData },
+    stdio: 'ignore'
+  });
+  const req = (method, pth, body) =>
+    new Promise((resolve, reject) => {
+      const r = http.request(
+        { host: '127.0.0.1', port, method, path: pth, headers: body ? { 'Content-Type': 'application/json' } : {} },
+        (res) => {
+          let d = '';
+          res.on('data', (c) => (d += c));
+          res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(d || '{}') }));
+        }
+      );
+      r.on('error', reject);
+      if (body) r.write(JSON.stringify(body));
+      r.end();
+    });
+  try {
+    for (let i = 0; i < 60; i += 1) {
+      try {
+        if ((await req('GET', '/api/health')).status === 200) break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const keyRes = await req('GET', '/api/notifications/push/vapid-public-key');
+    assert.equal(keyRes.status, 200);
+    assert.ok(keyRes.json.publicKey.length > 40);
+
+    const ep = 'https://web.push.apple.com/QTEST123';
+    const subRes = await req('POST', '/api/notifications/push/subscribe', {
+      endpoint: ep,
+      keys: { p256dh: 'BOr7', auth: 'abc' }
+    });
+    assert.equal(subRes.status, 200);
+    assert.equal(subRes.json.ok, true);
+    assert.equal(subRes.json.count, 1);
+
+    const unsubRes = await req('POST', '/api/notifications/push/unsubscribe', { endpoint: ep });
+    assert.equal(unsubRes.status, 200);
+    assert.equal(unsubRes.json.count, 0);
+  } finally {
+    proc.kill('SIGTERM');
+  }
+});

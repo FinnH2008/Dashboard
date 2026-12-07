@@ -121,7 +121,10 @@ const {
   getPublicNotificationState,
   saveNotificationConfig,
   sendTestNotification,
-  evaluateSystemNotifications
+  evaluateSystemNotifications,
+  addPushSubscription,
+  removePushSubscription,
+  notifyContainerEvent
 } = require('./collectors/notifications');
 const { cached, invalidate } = require('./cache');
 const { collectHostAndNetworkStatus, savePingTargets, loadHostCacheSnapshot, collectHostProcessesDetailed, signalHostProcess } = require('./collectors/host');
