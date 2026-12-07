@@ -9,7 +9,7 @@ process.env.DATA_DIR = DATA_DIR;
 
 const notif = require('../src/collectors/notifications');
 
-test('Default-Trigger enthalten alle neuen Szenarien', () => {
+test('Default-Trigger & Container-Push-Regeln sind standardmäßig aktiv', () => {
   const st = notif.getPublicNotificationState();
   assert.equal(st.triggers.batteryLow, true);
   assert.equal(st.triggers.acPowerLost, true);
@@ -18,6 +18,11 @@ test('Default-Trigger enthalten alle neuen Szenarien', () => {
   assert.equal(st.triggers.containerDown, true);
   assert.equal(st.triggers.containerUpdates, true);
   assert.equal(st.triggers.containerLifecycle, true);
+  assert.equal(st.rules.containerDown.enabled, true);
+  assert.equal(st.rules.containerLifecycle.enabled, true);
+  assert.equal(st.rules.containerUpdates.enabled, true);
+  assert.deepEqual(st.rules.containerDown.channels, ['all']);
+  assert.deepEqual(st.rules.containerUpdates.channels, ['all']);
 });
 
 test('saveNotificationConfig speichert alle Trigger-Flags sauber', () => {
@@ -78,11 +83,3 @@ test('saveNotificationConfig speichert individuelle Regel-Schwellwerte, Kanäle 
   assert.deepEqual(saved.rules.containerUpdates.channels, ['discord']);
 });
 
-test('Container-Lifecycle- und Update-Events stehen standardmäßig als Push-Regel bereit', () => {
-  const st = notif.getPublicNotificationState();
-  assert.equal(st.rules.containerDown.enabled, true);
-  assert.equal(st.rules.containerLifecycle.enabled, true);
-  assert.equal(st.rules.containerUpdates.enabled, true);
-  assert.deepEqual(st.rules.containerDown.channels, ['all']);
-  assert.deepEqual(st.rules.containerUpdates.channels, ['all']);
-});
