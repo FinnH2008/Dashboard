@@ -1172,7 +1172,7 @@ import {
         const bar = document.getElementById('kpi-bat-bar');
         if (bar) {
           bar.style.width = `${Math.min(100, pct)}%`;
-          bar.className = `progress-fill ${isCrit ? 'fill-red' : isWarn ? 'fill-amber' : 'fill-green'}`;
+          bar.className = `progress-fill ${isCrit ? 'fill-red' : isWarn ? 'fill-amber' : 'fill-emerald'}`;
         }
         const metaParts = [];
         if (bat.healthPercent) metaParts.push(`Gesundheit ${bat.healthPercent}%`);
