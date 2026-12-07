@@ -4192,3 +4192,7 @@ table:has(> #docker-full-tbody) td {
     display: none !important;
   }
 }
+
+#kpi-bat-bar { background: var(--accent-emerald); }
+#kpi-bat-bar.fill-amber { background: var(--accent-amber); }
+#kpi-bat-bar.fill-red { background: var(--accent-red); }
