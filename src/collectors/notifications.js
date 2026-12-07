@@ -129,6 +129,7 @@ function saveNotificationData(data) {
     rules: data.rules,
     ruleDefinitions: RULE_DEFINITIONS,
     channels: data.channels,
+    pushSubscriptions: Array.isArray(data.pushSubscriptions) ? data.pushSubscriptions.slice(0, 20) : [],
     history: (data.history || []).slice(0, 40)
   };
   fs.writeFileSync(NOTIF_FILE, JSON.stringify(clean, null, 2), { mode: 0o600, encoding: 'utf8' });
@@ -140,7 +141,10 @@ function getPublicNotificationState() {
   return {
     enabled: data.enabled,
     cooldownMinutes: data.cooldownMinutes,
+    quietHours: data.quietHours,
     triggers: data.triggers,
+    rules: data.rules,
+    ruleDefinitions: RULE_DEFINITIONS,
     channels: {
       ntfy: {
         enabled: Boolean(data.channels.ntfy.enabled),
