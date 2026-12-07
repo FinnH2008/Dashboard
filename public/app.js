@@ -5711,7 +5711,9 @@ import {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.ok) {
-          if (msgEl) msgEl.textContent = `Hinweis: ${data.error || 'Versand fehlgeschlagen'}`;
+          const failed = (data.results || []).filter((r) => !r.ok).map((r) => `${r.channel}: ${r.error}`);
+          const detail = data.error || failed.join(' · ') || 'Versand fehlgeschlagen';
+          if (msgEl) msgEl.textContent = `Fehler: ${detail}`;
         } else {
           if (msgEl) msgEl.textContent = 'Test-Nachricht erfolgreich versendet!';
         }
@@ -5884,11 +5886,20 @@ import {
         const { publicKey } = await keyRes.json();
         if (!publicKey) throw new Error('Kein VAPID Public-Key vom Server erhalten.');
 
+        const expectedKey = urlBase64ToUint8Array(publicKey);
         let sub = await reg.pushManager.getSubscription();
+        if (sub && sub.options?.applicationServerKey) {
+          const existingKey = new Uint8Array(sub.options.applicationServerKey);
+          const same = existingKey.length === expectedKey.length && existingKey.every((v, i) => v === expectedKey[i]);
+          if (!same) {
+            await sub.unsubscribe().catch(() => {});
+            sub = null;
+          }
+        }
         if (!sub) {
           sub = await reg.pushManager.subscribe({
             userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(publicKey)
+            applicationServerKey: expectedKey
           });
         }
         const saveRes = await fetch('/api/notifications/push/subscribe', {

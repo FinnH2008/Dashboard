@@ -64,7 +64,7 @@ function derToRawEcdsa(derSig) {
   return Buffer.concat([pad32(rBytes), pad32(sBytes)]);
 }
 
-function createVapidAuthHeader(endpoint, keys, subject = 'mailto:admin@homeserver.local') {
+function createVapidAuthHeader(endpoint, keys, subject = 'mailto:homeserver@example.com') {
   const url = new URL(endpoint);
   const audience = `${url.protocol}//${url.host}`;
   const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
@@ -75,14 +75,15 @@ function createVapidAuthHeader(endpoint, keys, subject = 'mailto:admin@homeserve
   const sign = crypto.createSign('SHA256');
   sign.update(unsigned);
   sign.end();
-  const rawSig = derToRawEcdsa(sign.sign(keys.privateKeyPem));
+  const rawSig = sign.sign({ key: keys.privateKeyPem, dsaEncoding: 'ieee-p1363' });
   const jwt = `${unsigned}.${b64url(rawSig)}`;
   return `vapid t=${jwt}, k=${keys.publicKey}`;
 }
 
 function encryptWebPushPayload(subscription, payloadString) {
-  const clientPub = Buffer.from(subscription.keys.p256dh, 'base64url');
-  const authSecret = Buffer.from(subscription.keys.auth, 'base64url');
+  const fromB64 = (v) => Buffer.from(String(v || '').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), 'base64url');
+  const clientPub = fromB64(subscription.keys.p256dh);
+  const authSecret = fromB64(subscription.keys.auth);
 
   const ecdh = crypto.createECDH('prime256v1');
   const serverPub = ecdh.generateKeys();
@@ -130,7 +131,9 @@ async function sendWebPush(subscription, payloadObj, keys = loadOrCreateVapidKey
   });
 
   if (!res.ok) {
-    const err = new Error(`Web-Push HTTP ${res.status}`);
+    const detail = await res.text().catch(() => '');
+    const clean = detail.replace(/\s+/g, ' ').trim().slice(0, 160);
+    const err = new Error(`Web-Push HTTP ${res.status}${clean ? `: ${clean}` : ''}`);
     err.statusCode = res.status;
     throw err;
   }
