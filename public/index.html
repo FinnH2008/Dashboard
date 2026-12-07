@@ -145,6 +145,7 @@
               <span class="alert-badge hidden" id="alerts-count">0</span>
             </button>
 
+            <span class="tag mono hidden" id="topbar-battery-chip" title="Akku-Status">Akku —</span>
             <button type="button" class="icon-btn net-context-btn" id="btn-net-context" title="Verbindungsmodus (Auto: Tailscale / LAN) — Klicken zum Umschalten">
               <span class="net-context-dot" id="net-context-dot"></span>
               <span class="mono" id="net-context-label">Auto</span>
@@ -255,6 +256,21 @@
                 </div>
                 <p class="kpi-footnote" id="kpi-cpu-model">—</p>
                 <p class="kpi-footnote mono" id="kpi-power-info">Strom: —</p>
+              </article>
+
+              <article class="card kpi-card hidden" id="kpi-battery-card">
+                <div class="kpi-header">
+                  <span class="kpi-label">Akku / Strom</span>
+                  <span class="kpi-badge mono" id="kpi-bat-status">—</span>
+                </div>
+                <div class="kpi-value-row">
+                  <span class="kpi-value mono" id="kpi-bat-pct">—%</span>
+                  <span class="kpi-sub mono" id="kpi-bat-eta"></span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill fill-green" id="kpi-bat-bar" style="width: 0%"></div>
+                </div>
+                <p class="kpi-footnote mono" id="kpi-bat-meta">—</p>
               </article>
 
               <article class="card kpi-card">
@@ -1526,11 +1542,17 @@
             </div>
 
             <div style="display:flex;gap:14px;flex-wrap:wrap;">
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="notif-trig-smart" checked /> SMART-Fehler</label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="notif-trig-diskfull" checked /> Laufwerk &ge; 90%</label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="notif-trig-cputemp" checked /> CPU &ge; 82 °C</label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="notif-trig-disktemp" checked /> Platte &ge; 55 °C</label>
-              <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;"><input type="checkbox" id="notif-trig-watchdog" checked /> Watchdog-Neustart</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-batterylow" checked /> Akku niedrig (&le; 25% / 12%)</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-aclost" checked /> Stromausfall / Netzteil getrennt</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-smart" checked /> SMART / Sektoren / Verschlei&szlig;</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-diskfull" checked /> Laufwerk &ge; 90%</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-cputemp" checked /> CPU &ge; 82 °C</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-disktemp" checked /> Platte &ge; 55 °C</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-ramhigh" checked /> RAM &ge; 88%</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-cpuhigh" checked /> CPU-Dauerlast (&ge; 90%)</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-containerdown" checked /> Container gestoppt / OOM / Unhealthy</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-containerupdates" /> Container-Updates verf&uuml;gbar</label>
+              <label class="notif-trig-item"><input type="checkbox" id="notif-trig-watchdog" checked /> Watchdog-Neustart</label>
             </div>
 
             <div class="notif-channels-grid">

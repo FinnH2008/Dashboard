@@ -610,6 +610,102 @@ function readCpuFreqRatio() {
   return null;
 }
 
+
+function readBatteryStatus() {
+  for (const root of ['/host/sys/class/power_supply', '/sys/class/power_supply']) {
+    if (!fs.existsSync(root)) continue;
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(root);
+    } catch {
+      continue;
+    }
+
+    // Netzteil-Status (AC / ADP / USB-C PD) prüfen
+    let acOnline = null;
+    for (const d of dirs) {
+      const dirPath = path.join(root, d);
+      const t = readSysText(path.join(dirPath, 'type')).toLowerCase();
+      if (t === 'mains' || t === 'usb' || /^(AC|ADP|ucsi)/i.test(d)) {
+        const online = readSysNumber(path.join(dirPath, 'online'));
+        if (online === 1) acOnline = true;
+        else if (online === 0 && acOnline === null) acOnline = false;
+      }
+    }
+
+    for (const d of dirs) {
+      const dirPath = path.join(root, d);
+      const t = readSysText(path.join(dirPath, 'type')).toLowerCase();
+      if (t !== 'battery' && !/^BAT/i.test(d)) continue;
+
+      let capacityPercent = readSysNumber(path.join(dirPath, 'capacity'));
+      const energyNow = readSysNumber(path.join(dirPath, 'energy_now'));
+      const energyFull = readSysNumber(path.join(dirPath, 'energy_full'));
+      const energyDesign = readSysNumber(path.join(dirPath, 'energy_full_design'));
+      const chargeNow = readSysNumber(path.join(dirPath, 'charge_now'));
+      const chargeFull = readSysNumber(path.join(dirPath, 'charge_full'));
+      const chargeDesign = readSysNumber(path.join(dirPath, 'charge_full_design'));
+
+      if (capacityPercent === null && energyNow !== null && energyFull > 0) {
+        capacityPercent = Math.round((energyNow / energyFull) * 100);
+      } else if (capacityPercent === null && chargeNow !== null && chargeFull > 0) {
+        capacityPercent = Math.round((chargeNow / chargeFull) * 100);
+      }
+      if (capacityPercent === null) continue;
+      capacityPercent = Math.max(0, Math.min(100, Math.round(capacityPercent)));
+
+      const rawStatus = readSysText(path.join(dirPath, 'status')) || 'Unknown';
+      const statusLower = rawStatus.toLowerCase();
+
+      const pNow = readSysNumber(path.join(dirPath, 'power_now'));
+      const cNow = readSysNumber(path.join(dirPath, 'current_now'));
+      const vNow = readSysNumber(path.join(dirPath, 'voltage_now'));
+      let powerWatts = null;
+      if (pNow !== null && pNow > 0) powerWatts = Math.round((pNow / 1_000_000) * 10) / 10;
+      else if (cNow !== null && vNow !== null && cNow > 0 && vNow > 0) {
+        powerWatts = Math.round(((cNow * vNow) / 1e12) * 10) / 10;
+      }
+
+      let timeRemainingMin = null;
+      if (statusLower === 'discharging' && powerWatts && powerWatts > 0.5 && energyNow !== null && energyNow > 0) {
+        timeRemainingMin = Math.round(((energyNow / 1_000_000) / powerWatts) * 60);
+      }
+
+      let healthPercent = null;
+      if (energyFull > 0 && energyDesign > 0) {
+        healthPercent = Math.max(1, Math.min(100, Math.round((energyFull / energyDesign) * 100)));
+      } else if (chargeFull > 0 && chargeDesign > 0) {
+        healthPercent = Math.max(1, Math.min(100, Math.round((chargeFull / chargeDesign) * 100)));
+      }
+
+      const cycleCount = readSysNumber(path.join(dirPath, 'cycle_count'));
+      const chargeThresholdPercent = readSysNumber(path.join(dirPath, 'charge_control_end_threshold'));
+
+      let statusLabel = 'Unbekannt';
+      if (statusLower === 'charging') statusLabel = 'Wird geladen';
+      else if (statusLower === 'discharging') statusLabel = 'Akkubetrieb (Entladen)';
+      else if (statusLower === 'full') statusLabel = 'Voll geladen';
+      else if (statusLower === 'not charging') {
+        statusLabel = chargeThresholdPercent ? `Netzbetrieb (Limit ${chargeThresholdPercent}%)` : 'Netzbetrieb (gehalten)';
+      }
+
+      return {
+        device: d,
+        capacityPercent,
+        status: rawStatus,
+        statusLabel,
+        acOnline: acOnline !== null ? acOnline : statusLower !== 'discharging',
+        powerWatts,
+        timeRemainingMin,
+        healthPercent,
+        cycleCount,
+        chargeThresholdPercent
+      };
+    }
+  }
+  return null;
+}
+
 function isLaptopHost() {
   for (const root of ['/host/sys/class/power_supply', '/sys/class/power_supply']) {
     try {
@@ -816,6 +912,7 @@ function collectSystemMetrics(customServerName, powerConfig = null) {
     temperatures,
     network,
     power,
+    battery: readBatteryStatus(),
     timestamp: new Date().toISOString()
   };
 }
@@ -825,5 +922,6 @@ module.exports = {
   triggerHostPower,
   getHostNetworkAddresses,
   diagnosePowerSensors,
-  getPowerEstimate
+  getPowerEstimate,
+  readBatteryStatus
 };

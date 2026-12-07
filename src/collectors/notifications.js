@@ -12,7 +12,13 @@ const DEFAULT_CONFIG = {
     diskFull: true,
     cpuTemp: true,
     diskTemp: true,
-    watchdog: true
+    watchdog: true,
+    batteryLow: true,
+    acPowerLost: true,
+    ramHigh: true,
+    cpuHigh: true,
+    containerDown: true,
+    containerUpdates: false
   },
   channels: {
     ntfy: {
@@ -139,7 +145,13 @@ function saveNotificationConfig(patch = {}) {
     diskFull: patch.triggers?.diskFull !== undefined ? Boolean(patch.triggers.diskFull) : current.triggers.diskFull,
     cpuTemp: patch.triggers?.cpuTemp !== undefined ? Boolean(patch.triggers.cpuTemp) : current.triggers.cpuTemp,
     diskTemp: patch.triggers?.diskTemp !== undefined ? Boolean(patch.triggers.diskTemp) : current.triggers.diskTemp,
-    watchdog: patch.triggers?.watchdog !== undefined ? Boolean(patch.triggers.watchdog) : current.triggers.watchdog
+    watchdog: patch.triggers?.watchdog !== undefined ? Boolean(patch.triggers.watchdog) : current.triggers.watchdog,
+    batteryLow: patch.triggers?.batteryLow !== undefined ? Boolean(patch.triggers.batteryLow) : current.triggers.batteryLow,
+    acPowerLost: patch.triggers?.acPowerLost !== undefined ? Boolean(patch.triggers.acPowerLost) : current.triggers.acPowerLost,
+    ramHigh: patch.triggers?.ramHigh !== undefined ? Boolean(patch.triggers.ramHigh) : current.triggers.ramHigh,
+    cpuHigh: patch.triggers?.cpuHigh !== undefined ? Boolean(patch.triggers.cpuHigh) : current.triggers.cpuHigh,
+    containerDown: patch.triggers?.containerDown !== undefined ? Boolean(patch.triggers.containerDown) : current.triggers.containerDown,
+    containerUpdates: patch.triggers?.containerUpdates !== undefined ? Boolean(patch.triggers.containerUpdates) : current.triggers.containerUpdates
   };
 
   const cIn = patch.channels || {};
@@ -333,15 +345,61 @@ async function notifyWatchdogEvent(key, title, message, level = 'warn') {
   return await notifyWithCooldown('watchdog', `wd:${key}`, title, message, level, 'watchdog');
 }
 
-function evaluateSystemNotifications(snapshot) {
+let prevAcOnline = null;
+let consecutiveHighCpu = 0;
+const prevRunningContainers = new Set();
+
+function evaluateSystemNotifications(snapshot, { force = false } = {}) {
   const now = Date.now();
-  if (now - lastEvaluateAt < 15_000) return;
+  if (!force && now - lastEvaluateAt < 15_000) return;
   lastEvaluateAt = now;
 
   const config = loadNotificationData();
   if (!config.enabled) return;
 
-  const cpuTemp = snapshot?.system?.cpu?.tempC;
+  // 1. Akku & Stromversorgung
+  const bat = snapshot?.system?.battery;
+  if (bat) {
+    const isDischarging = String(bat.status || '').toLowerCase() === 'discharging';
+    if (config.triggers.batteryLow && isDischarging && Number.isFinite(bat.capacityPercent) && bat.capacityPercent <= 25) {
+      const crit = bat.capacityPercent <= 12;
+      const eta = bat.timeRemainingMin ? ` · Restzeit ca. ${bat.timeRemainingMin} Min.` : '';
+      notifyWithCooldown(
+        'batteryLow',
+        crit ? 'sys:bat-crit' : 'sys:bat-low',
+        crit ? `Akku kritisch (${bat.capacityPercent}%)!` : `Akku niedrig (${bat.capacityPercent}%)`,
+        `Server läuft auf Akku (${bat.capacityPercent}%${eta}). Bitte Netzteil prüfen!`,
+        crit ? 'crit' : 'warn',
+        'power'
+      ).catch(() => {});
+    }
+
+    if (config.triggers.acPowerLost && typeof bat.acOnline === 'boolean') {
+      if (prevAcOnline === true && bat.acOnline === false) {
+        notifyWithCooldown(
+          'acPowerLost',
+          'sys:ac-lost',
+          'Stromausfall / Netzteil getrennt',
+          `Netzteil getrennt — Server läuft jetzt auf Akku (${bat.capacityPercent}%).`,
+          'crit',
+          'power'
+        ).catch(() => {});
+      } else if (prevAcOnline === false && bat.acOnline === true) {
+        notifyWithCooldown(
+          'acPowerLost',
+          'sys:ac-restored',
+          'Netzteil wieder verbunden',
+          `Stromversorgung wiederhergestellt (Akku: ${bat.capacityPercent}%).`,
+          'ok',
+          'power'
+        ).catch(() => {});
+      }
+      prevAcOnline = bat.acOnline;
+    }
+  }
+
+  // 2. CPU-Temperatur & Dauerlast
+  const cpuTemp = snapshot?.system?.cpu?.temperatureCelsius ?? snapshot?.system?.cpu?.tempC;
   if (config.triggers.cpuTemp && Number.isFinite(cpuTemp) && cpuTemp >= 82) {
     notifyWithCooldown(
       'cpuTemp',
@@ -353,28 +411,73 @@ function evaluateSystemNotifications(snapshot) {
     ).catch(() => {});
   }
 
+  const cpuPct = snapshot?.system?.cpu?.usagePercent;
+  if (config.triggers.cpuHigh && Number.isFinite(cpuPct)) {
+    if (cpuPct >= 90) {
+      consecutiveHighCpu += 1;
+      if (consecutiveHighCpu >= 3) {
+        notifyWithCooldown(
+          'cpuHigh',
+          'sys:cpu-high',
+          'Anhaltend hohe CPU-Last',
+          `CPU-Auslastung liegt dauerhaft bei ${cpuPct.toFixed(1)} % (≥ 90 %).`,
+          cpuPct >= 97 ? 'crit' : 'warn',
+          'telemetry'
+        ).catch(() => {});
+      }
+    } else {
+      consecutiveHighCpu = 0;
+    }
+  }
+
+  // 3. RAM-Auslastung
+  const ramPct = snapshot?.system?.memory?.usedPercent;
+  if (config.triggers.ramHigh && Number.isFinite(ramPct) && ramPct >= 88) {
+    const crit = ramPct >= 95;
+    notifyWithCooldown(
+      'ramHigh',
+      crit ? 'sys:ram-crit' : 'sys:ram-high',
+      crit ? 'Arbeitsspeicher kritisch voll' : 'Hohe RAM-Auslastung',
+      `RAM-Belegung liegt bei ${ramPct.toFixed(1)} % — OOM-Risiko prüfen.`,
+      crit ? 'crit' : 'warn',
+      'telemetry'
+    ).catch(() => {});
+  }
+
+  // 4. Festplatten (SMART, Abnutzung/Sektoren, Temperatur, Speicherplatz)
   const disks = snapshot?.storage?.disks || [];
   for (const d of disks) {
-    if (config.triggers.smart && d.smartHealthy === false) {
+    const smartFailed = d.healthy === false || d.smartHealthy === false;
+    const lt = d.lifetime || {};
+    const badSectors = (lt.reallocatedSectors || 0) + (lt.pendingSectors || 0) + (lt.uncorrectableSectors || 0) + (lt.mediaErrors || 0);
+    if (config.triggers.smart && (smartFailed || badSectors > 0 || (Number.isFinite(lt.remainingLifePct) && lt.remainingLifePct <= 15))) {
+      const reason = smartFailed
+        ? 'SMART meldet kritischen Zustand'
+        : badSectors > 0
+          ? `${badSectors} Sektor-/Media-Fehler erkannt`
+          : `Restlebensdauer nur noch ${lt.remainingLifePct}%`;
       notifyWithCooldown(
         'smart',
         `disk:smart:${d.device}`,
-        `SMART-Warnung: ${d.label || d.device}`,
-        `Laufwerk ${d.device} (${d.mountpoint}) meldet einen kritischen SMART-Status!`,
+        `Laufwerk-Warnung: ${d.label || d.device}`,
+        `${d.device} (${d.mountpoint}): ${reason}.`,
         'crit',
         'storage'
       ).catch(() => {});
     }
-    if (config.triggers.diskTemp && Number.isFinite(d.tempC) && d.tempC >= 55) {
+
+    const dTemp = d.temperatureCelsius ?? d.tempC;
+    if (config.triggers.diskTemp && Number.isFinite(dTemp) && dTemp >= 55) {
       notifyWithCooldown(
         'diskTemp',
         `disk:temp:${d.device}`,
         `Hohe Laufwerkstemperatur: ${d.label || d.device}`,
-        `Temperatur von ${d.device} (${d.mountpoint}) beträgt ${d.tempC} °C (≥ 55 °C).`,
-        d.tempC >= 62 ? 'crit' : 'warn',
+        `Temperatur von ${d.device} (${d.mountpoint}) beträgt ${dTemp} °C (≥ 55 °C).`,
+        dTemp >= 62 ? 'crit' : 'warn',
         'storage'
       ).catch(() => {});
     }
+
     if (config.triggers.diskFull && Number.isFinite(d.usedPercent) && d.usedPercent >= 90) {
       notifyWithCooldown(
         'diskFull',
@@ -384,6 +487,65 @@ function evaluateSystemNotifications(snapshot) {
         d.usedPercent >= 96 ? 'crit' : 'warn',
         'storage'
       ).catch(() => {});
+    }
+  }
+
+  // 5. Docker-Container (unerwartet gestoppt / unhealthy / OOMKilled / Updates)
+  const containers = snapshot?.docker?.containers || [];
+  if (config.triggers.containerDown && containers.length > 0) {
+    for (const c of containers) {
+      if (c.state === 'running') {
+        prevRunningContainers.add(c.name);
+        if (c.health === 'unhealthy') {
+          notifyWithCooldown(
+            'containerDown',
+            `docker:unhealthy:${c.name}`,
+            `Container unhealthy: ${c.name}`,
+            `Healthcheck von "${c.name}" meldet unhealthy (${c.statusText || 'prüfen'}).`,
+            'warn',
+            'docker'
+          ).catch(() => {});
+        }
+      } else {
+        if (c.oomKilled) {
+          notifyWithCooldown(
+            'containerDown',
+            `docker:oom:${c.name}`,
+            `Container OOMKilled: ${c.name}`,
+            `"${c.name}" wurde wegen Speichermangel (Out of Memory) beendet!`,
+            'crit',
+            'docker'
+          ).catch(() => {});
+        } else if (prevRunningContainers.has(c.name)) {
+          prevRunningContainers.delete(c.name);
+          notifyWithCooldown(
+            'containerDown',
+            `docker:down:${c.name}`,
+            `Container gestoppt: ${c.name}`,
+            `"${c.name}" ist nicht mehr aktiv (${c.statusText || c.state}).`,
+            'warn',
+            'docker'
+          ).catch(() => {});
+        }
+      }
+    }
+  }
+
+  if (config.triggers.containerUpdates && containers.length > 0) {
+    const updatable = containers.filter((c) => c.updateAvailable).map((c) => c.name);
+    if (updatable.length > 0) {
+      const key = `docker:updates:${updatable.slice(0, 5).join(',')}`;
+      const prevSent = lastSentByKey.get(key) || 0;
+      if (now - prevSent >= 6 * 60 * 60 * 1000) {
+        notifyWithCooldown(
+          'containerUpdates',
+          key,
+          `${updatable.length} Container-Update(s) verfügbar`,
+          `Neue Images für: ${updatable.slice(0, 6).join(', ')}${updatable.length > 6 ? '…' : ''}`,
+          'ok',
+          'docker'
+        ).catch(() => {});
+      }
     }
   }
 }

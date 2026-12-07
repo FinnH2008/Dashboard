@@ -1148,6 +1148,43 @@ import {
       powerEl.textContent = `Strom: ${p.source === 'estimated' ? '~' : ''}${p.watts.toFixed(1)} W · ~${p.monthlyCostEur.toFixed(2)} €/Monat (${srcLabel})`;
     }
 
+
+    const batCard = document.getElementById('kpi-battery-card');
+    const batChip = document.getElementById('topbar-battery-chip');
+    const bat = system.battery || null;
+    if (bat) {
+      const pct = Number(bat.capacityPercent || 0);
+      const isDis = String(bat.status || '').toLowerCase() === 'discharging';
+      const isCrit = isDis && pct <= 15;
+      const isWarn = isDis && pct <= 30;
+      if (batChip) {
+        batChip.classList.remove('hidden', 'tag-ok', 'tag-warn', 'tag-crit');
+        batChip.classList.add(isCrit ? 'tag-crit' : isWarn ? 'tag-warn' : 'tag-ok');
+        batChip.textContent = `Akku ${pct}%${isDis ? ' ↓' : bat.acOnline ? ' ⚡' : ''}`;
+        batChip.title = `${bat.statusLabel}${bat.healthPercent ? ` · Gesundheit ${bat.healthPercent}%` : ''}`;
+      }
+      if (batCard) {
+        batCard.classList.remove('hidden');
+        document.getElementById('kpi-bat-pct').textContent = `${pct}%`;
+        document.getElementById('kpi-bat-status').textContent = bat.statusLabel || bat.status;
+        document.getElementById('kpi-bat-eta').textContent =
+          bat.timeRemainingMin ? `~${bat.timeRemainingMin} Min.` : bat.powerWatts ? `${bat.powerWatts.toFixed(1)} W` : '';
+        const bar = document.getElementById('kpi-bat-bar');
+        if (bar) {
+          bar.style.width = `${Math.min(100, pct)}%`;
+          bar.className = `progress-fill ${isCrit ? 'fill-red' : isWarn ? 'fill-amber' : 'fill-green'}`;
+        }
+        const metaParts = [];
+        if (bat.healthPercent) metaParts.push(`Gesundheit ${bat.healthPercent}%`);
+        if (bat.cycleCount != null) metaParts.push(`${bat.cycleCount} Zyklen`);
+        if (bat.chargeThresholdPercent) metaParts.push(`Limit ${bat.chargeThresholdPercent}%`);
+        document.getElementById('kpi-bat-meta').textContent = metaParts.join(' · ') || bat.device;
+      }
+    } else {
+      batChip?.classList.add('hidden');
+      batCard?.classList.add('hidden');
+    }
+
     const mem = system.memory;
     document.getElementById('kpi-ram-pct').textContent = `${mem.usedPercent.toFixed(1)}%`;
     document.getElementById('kpi-ram-val').textContent = formatBytesBinary(mem.usedBytes);
@@ -3924,6 +3961,12 @@ import {
     document.getElementById('notif-trig-cputemp').checked = trig.cpuTemp !== false;
     document.getElementById('notif-trig-disktemp').checked = trig.diskTemp !== false;
     document.getElementById('notif-trig-watchdog').checked = trig.watchdog !== false;
+    if (document.getElementById('notif-trig-batterylow')) document.getElementById('notif-trig-batterylow').checked = trig.batteryLow !== false;
+    if (document.getElementById('notif-trig-aclost')) document.getElementById('notif-trig-aclost').checked = trig.acPowerLost !== false;
+    if (document.getElementById('notif-trig-ramhigh')) document.getElementById('notif-trig-ramhigh').checked = trig.ramHigh !== false;
+    if (document.getElementById('notif-trig-cpuhigh')) document.getElementById('notif-trig-cpuhigh').checked = trig.cpuHigh !== false;
+    if (document.getElementById('notif-trig-containerdown')) document.getElementById('notif-trig-containerdown').checked = trig.containerDown !== false;
+    if (document.getElementById('notif-trig-containerupdates')) document.getElementById('notif-trig-containerupdates').checked = trig.containerUpdates === true;
 
     const ch = data.channels || {};
     document.getElementById('notif-ntfy-enabled').checked = Boolean(ch.ntfy?.enabled);
@@ -5475,7 +5518,13 @@ import {
           diskFull: document.getElementById('notif-trig-diskfull').checked,
           cpuTemp: document.getElementById('notif-trig-cputemp').checked,
           diskTemp: document.getElementById('notif-trig-disktemp').checked,
-          watchdog: document.getElementById('notif-trig-watchdog').checked
+          watchdog: document.getElementById('notif-trig-watchdog').checked,
+          batteryLow: document.getElementById('notif-trig-batterylow')?.checked ?? true,
+          acPowerLost: document.getElementById('notif-trig-aclost')?.checked ?? true,
+          ramHigh: document.getElementById('notif-trig-ramhigh')?.checked ?? true,
+          cpuHigh: document.getElementById('notif-trig-cpuhigh')?.checked ?? true,
+          containerDown: document.getElementById('notif-trig-containerdown')?.checked ?? true,
+          containerUpdates: document.getElementById('notif-trig-containerupdates')?.checked ?? false
         },
         channels: {
           ntfy: {

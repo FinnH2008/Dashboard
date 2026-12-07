@@ -4006,3 +4006,68 @@ table:has(> #docker-full-tbody) td {
     gap: 6px;
   }
 }
+
+/* ==================== Benachrichtigungs-Trigger & Mobile-Feinschliff ==================== */
+.notif-trig-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+#topbar-battery-chip {
+  font-size: 11px;
+  padding: 3px 7px;
+  white-space: nowrap;
+}
+@media (max-width: 680px) {
+  .notif-trig-item {
+    min-height: 40px;
+    width: 100%;
+  }
+  .drive-spec-grid {
+    grid-template-columns: 1fr !important;
+  }
+  #topbar-battery-chip {
+    font-size: 10.5px;
+    padding: 2px 6px;
+  }
+  /* Übrige Tabellen (SMB, Portainer, Audit) auf Handy sauber als Karten oder ohne Überlauf */
+  table:has(> #smb-shares-tbody) thead,
+  table:has(> #portainer-stacks-tbody) thead,
+  table:has(> #audit-log-tbody) thead {
+    display: none;
+  }
+  table:has(> #smb-shares-tbody),
+  table:has(> #portainer-stacks-tbody),
+  table:has(> #audit-log-tbody),
+  #smb-shares-tbody,
+  #portainer-stacks-tbody,
+  #audit-log-tbody {
+    display: block;
+    width: 100%;
+  }
+  #smb-shares-tbody tr,
+  #portainer-stacks-tbody tr,
+  #audit-log-tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+  #smb-shares-tbody td,
+  #portainer-stacks-tbody td,
+  #audit-log-tbody td {
+    display: block;
+    border: 0;
+    padding: 0;
+    text-align: left;
+    min-width: 0;
+    word-break: break-word;
+  }
+}
