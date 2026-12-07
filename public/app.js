@@ -3943,6 +3943,78 @@ import {
     }
   }
 
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = atob(base64);
+    const output = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i += 1) output[i] = rawData.charCodeAt(i);
+    return output;
+  }
+
+  function isStandalonePwa() {
+    return (
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function getPwaPushBlockReason() {
+    const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    if (!window.isSecureContext) {
+      return 'HTTPS erforderlich: Push funktioniert nicht über unverschlüsseltes http:// (nutze z. B. Tailscale HTTPS oder Reverse-Proxy mit SSL).';
+    }
+    if (isIos && !isStandalonePwa()) {
+      return 'iPhone-Hinweis: Bitte in Safari auf Teilen → „Zum Home-Bildschirm“ tippen und die App vom Home-Bildschirm starten (erst dort erlaubt Apple Push).';
+    }
+    if (!('serviceWorker' in navigator)) {
+      return 'Service Worker in diesem Browser nicht verfügbar.';
+    }
+    if (typeof Notification === 'undefined' || !('PushManager' in window)) {
+      return isIos
+        ? 'Push nicht verfügbar: iOS 16.4+ erforderlich und App muss vom Home-Bildschirm über gültiges HTTPS geöffnet sein.'
+        : 'Dieser Browser unterstützt kein Web Push.';
+    }
+    return null;
+  }
+
+  async function refreshPwaPushUi(serverCount = null) {
+    const statusEl = document.getElementById('pwa-push-status-text');
+    const btnEn = document.getElementById('btn-pwa-push-enable');
+    const btnDis = document.getElementById('btn-pwa-push-disable');
+    if (!statusEl || !btnEn || !btnDis) return;
+
+    const reason = getPwaPushBlockReason();
+    if (reason) {
+      statusEl.textContent = reason;
+      btnDis.classList.add('hidden');
+      // Button klickbar lassen, damit beim Tippen die Erklärung/Prüfung sichtbar reagiert
+      return;
+    }
+
+    try {
+      const reg = (await navigator.serviceWorker.getRegistration('/')) || (await navigator.serviceWorker.ready);
+      const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+      const countTxt = serverCount !== null ? ` · ${serverCount} Gerät(e) gespeichert` : '';
+      if (sub) {
+        statusEl.textContent = `Push auf diesem Gerät aktiv (${Notification.permission})${countTxt}.`;
+        btnEn.textContent = 'Push-Abo erneuern';
+        btnDis.classList.remove('hidden');
+      } else if (Notification.permission === 'denied') {
+        statusEl.textContent = 'Benachrichtigungen wurden für diese App blockiert. Bitte in iOS Einstellungen → Homeserver → Mitteilungen erlauben.';
+        btnEn.textContent = 'Erneut prüfen';
+        btnDis.classList.add('hidden');
+      } else {
+        statusEl.textContent = `Bereit für Push-Aktivierung${countTxt}.`;
+        btnEn.textContent = 'Push auf diesem Gerät aktivieren';
+        btnDis.classList.add('hidden');
+      }
+    } catch (err) {
+      statusEl.textContent = `Push-Status konnte nicht geprüft werden: ${err.message}`;
+    }
+  }
+
   function renderNotificationsPanel() {
     const data = state.notificationsState;
     if (!data) return;
@@ -5771,17 +5843,54 @@ import {
     // Host & Network Monitor
     document.getElementById('btn-host-refresh')?.addEventListener('click', () => loadHostStatus(true));
     document.getElementById('btn-pwa-push-enable')?.addEventListener('click', async () => {
+      const statusEl = document.getElementById('pwa-push-status-text');
       const msgEl = document.getElementById('notif-save-msg');
+      const setMsg = (txt) => {
+        if (statusEl) statusEl.textContent = txt;
+        if (msgEl) msgEl.textContent = txt;
+      };
       try {
-        const perm = await Notification.requestPermission();
-        if (perm !== 'granted') throw new Error('Benachrichtigungs-Erlaubnis wurde verweigert.');
-        const reg = await navigator.serviceWorker.ready;
+        const reason = getPwaPushBlockReason();
+        if (reason) {
+          setMsg(reason);
+          return;
+        }
+        // Auf iOS muss Notification.requestPermission() synchron im Tap-Handler starten
+        const permPromise = Notification.requestPermission();
+        const perm = await permPromise;
+        if (perm !== 'granted') {
+          setMsg(
+            perm === 'denied'
+              ? 'Mitteilungen abgelehnt. Bitte in iOS Einstellungen → Mitteilungen → Homeserver aktivieren.'
+              : 'Mitteilungs-Dialog wurde geschlossen (Status: ' + perm + ').'
+          );
+          return;
+        }
+
+        setMsg('Registriere Push-Dienst…');
+        let reg = await navigator.serviceWorker.getRegistration('/');
+        if (!reg) {
+          reg = await navigator.serviceWorker.register('/sw.js');
+        }
+        reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise((_, rej) => setTimeout(() => rej(new Error('Service Worker wird nicht aktiv (HTTPS-Zertifikat prüfen)')), 6000))
+        ]);
+        if (!reg?.pushManager) {
+          throw new Error('PushManager fehlt — bitte App auf Home-Bildschirm installieren & über HTTPS öffnen.');
+        }
+
         const keyRes = await fetch('/api/notifications/push/vapid-public-key', { cache: 'no-store' });
         const { publicKey } = await keyRes.json();
-        const sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(publicKey)
-        });
+        if (!publicKey) throw new Error('Kein VAPID Public-Key vom Server erhalten.');
+
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(publicKey)
+          });
+        }
         const saveRes = await fetch('/api/notifications/push/subscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -5789,16 +5898,16 @@ import {
         });
         const saved = await saveRes.json();
         if (!saveRes.ok) throw new Error(saved.error || 'Abo konnte nicht gespeichert werden.');
-        if (msgEl) msgEl.textContent = 'PWA Push aktiviert! Jetzt „Test-Benachrichtigung senden“ testen.';
+        setMsg('PWA Push aktiviert! Jetzt unten „Test-Benachrichtigung senden“ testen.');
         refreshPwaPushUi(saved.count);
       } catch (err) {
-        if (msgEl) msgEl.textContent = `Push-Fehler: ${err.message}`;
+        setMsg(`Push-Fehler: ${err.message}`);
       }
     });
     document.getElementById('btn-pwa-push-disable')?.addEventListener('click', async () => {
       try {
-        const reg = await navigator.serviceWorker.ready;
-        const sub = await reg.pushManager.getSubscription();
+        const reg = (await navigator.serviceWorker.getRegistration('/')) || (await navigator.serviceWorker.ready);
+        const sub = await reg?.pushManager?.getSubscription();
         if (sub) {
           await fetch('/api/notifications/push/unsubscribe', {
             method: 'POST',

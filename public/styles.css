@@ -4098,8 +4098,15 @@ table:has(> #docker-full-tbody) td {
 }
 .notif-quiet-times {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+}
+.notif-quiet-times input[type="time"] {
+  width: auto;
+  min-width: 0;
+  max-width: 130px;
 }
 .notif-rules-list {
   display: flex;
