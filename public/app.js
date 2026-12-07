@@ -3967,6 +3967,9 @@ import {
     if (document.getElementById('notif-trig-cpuhigh')) document.getElementById('notif-trig-cpuhigh').checked = trig.cpuHigh !== false;
     if (document.getElementById('notif-trig-containerdown')) document.getElementById('notif-trig-containerdown').checked = trig.containerDown !== false;
     if (document.getElementById('notif-trig-containerupdates')) document.getElementById('notif-trig-containerupdates').checked = trig.containerUpdates === true;
+    if (document.getElementById('notif-trig-diskmissing')) document.getElementById('notif-trig-diskmissing').checked = trig.diskMissing !== false;
+    if (document.getElementById('notif-trig-diskspike')) document.getElementById('notif-trig-diskspike').checked = trig.diskSpike !== false;
+    refreshPwaPushUi(data.pushSubscriptionCount || 0);
 
     const ch = data.channels || {};
     document.getElementById('notif-ntfy-enabled').checked = Boolean(ch.ntfy?.enabled);
@@ -5524,7 +5527,9 @@ import {
           ramHigh: document.getElementById('notif-trig-ramhigh')?.checked ?? true,
           cpuHigh: document.getElementById('notif-trig-cpuhigh')?.checked ?? true,
           containerDown: document.getElementById('notif-trig-containerdown')?.checked ?? true,
-          containerUpdates: document.getElementById('notif-trig-containerupdates')?.checked ?? false
+          containerUpdates: document.getElementById('notif-trig-containerupdates')?.checked ?? false,
+          diskMissing: document.getElementById('notif-trig-diskmissing')?.checked ?? true,
+          diskSpike: document.getElementById('notif-trig-diskspike')?.checked ?? true
         },
         channels: {
           ntfy: {
@@ -5712,6 +5717,46 @@ import {
 
     // Host & Network Monitor
     document.getElementById('btn-host-refresh')?.addEventListener('click', () => loadHostStatus(true));
+    document.getElementById('btn-pwa-push-enable')?.addEventListener('click', async () => {
+      const msgEl = document.getElementById('notif-save-msg');
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') throw new Error('Benachrichtigungs-Erlaubnis wurde verweigert.');
+        const reg = await navigator.serviceWorker.ready;
+        const keyRes = await fetch('/api/notifications/push/vapid-public-key', { cache: 'no-store' });
+        const { publicKey } = await keyRes.json();
+        const sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey)
+        });
+        const saveRes = await fetch('/api/notifications/push/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(sub.toJSON())
+        });
+        const saved = await saveRes.json();
+        if (!saveRes.ok) throw new Error(saved.error || 'Abo konnte nicht gespeichert werden.');
+        if (msgEl) msgEl.textContent = 'PWA Push aktiviert! Jetzt „Test-Benachrichtigung senden“ testen.';
+        refreshPwaPushUi(saved.count);
+      } catch (err) {
+        if (msgEl) msgEl.textContent = `Push-Fehler: ${err.message}`;
+      }
+    });
+    document.getElementById('btn-pwa-push-disable')?.addEventListener('click', async () => {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await fetch('/api/notifications/push/unsubscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ endpoint: sub.endpoint })
+          });
+          await sub.unsubscribe();
+        }
+        refreshPwaPushUi();
+      } catch {}
+    });
     document.getElementById('btn-power-sensors-diag')?.addEventListener('click', async () => {
       const box = document.getElementById('power-sensors-diag');
       if (!box) return;

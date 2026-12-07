@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadOrCreateVapidKeys, sendWebPush } = require('../webpush');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const NOTIF_FILE = path.join(DATA_DIR, 'notifications.json');
@@ -18,7 +19,9 @@ const DEFAULT_CONFIG = {
     ramHigh: true,
     cpuHigh: true,
     containerDown: true,
-    containerUpdates: false
+    containerUpdates: false,
+    diskMissing: true,
+    diskSpike: true
   },
   channels: {
     ntfy: {
@@ -42,6 +45,7 @@ const DEFAULT_CONFIG = {
       secret: ''
     }
   },
+  pushSubscriptions: [],
   history: []
 };
 
@@ -151,7 +155,9 @@ function saveNotificationConfig(patch = {}) {
     ramHigh: patch.triggers?.ramHigh !== undefined ? Boolean(patch.triggers.ramHigh) : current.triggers.ramHigh,
     cpuHigh: patch.triggers?.cpuHigh !== undefined ? Boolean(patch.triggers.cpuHigh) : current.triggers.cpuHigh,
     containerDown: patch.triggers?.containerDown !== undefined ? Boolean(patch.triggers.containerDown) : current.triggers.containerDown,
-    containerUpdates: patch.triggers?.containerUpdates !== undefined ? Boolean(patch.triggers.containerUpdates) : current.triggers.containerUpdates
+    containerUpdates: patch.triggers?.containerUpdates !== undefined ? Boolean(patch.triggers.containerUpdates) : current.triggers.containerUpdates,
+    diskMissing: patch.triggers?.diskMissing !== undefined ? Boolean(patch.triggers.diskMissing) : current.triggers.diskMissing,
+    diskSpike: patch.triggers?.diskSpike !== undefined ? Boolean(patch.triggers.diskSpike) : current.triggers.diskSpike
   };
 
   const cIn = patch.channels || {};
@@ -192,6 +198,33 @@ function saveNotificationConfig(patch = {}) {
   });
 
   return getPublicNotificationState();
+}
+
+
+function addPushSubscription(sub) {
+  if (!sub?.endpoint || !sub?.keys?.p256dh || !sub?.keys?.auth) {
+    throw new Error('Ungültige Push-Subscription');
+  }
+  const data = loadNotificationData();
+  const list = Array.isArray(data.pushSubscriptions) ? data.pushSubscriptions : [];
+  const filtered = list.filter((x) => x.endpoint !== sub.endpoint);
+  filtered.unshift({
+    endpoint: String(sub.endpoint),
+    keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) },
+    userAgent: String(sub.userAgent || '').slice(0, 120),
+    addedAt: new Date().toISOString()
+  });
+  data.pushSubscriptions = filtered.slice(0, 20);
+  data.enabled = true;
+  saveNotificationData(data);
+  return { ok: true, count: data.pushSubscriptions.length };
+}
+
+function removePushSubscription(endpoint) {
+  const data = loadNotificationData();
+  data.pushSubscriptions = (data.pushSubscriptions || []).filter((x) => x.endpoint !== endpoint);
+  saveNotificationData(data);
+  return { ok: true, count: data.pushSubscriptions.length };
 }
 
 function isValidHttpUrl(raw) {
@@ -306,6 +339,35 @@ async function sendToEnabledChannels(config, { title, message, level = 'warn', s
           signal: AbortSignal.timeout(8000)
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      })
+    );
+  }
+
+  const subs = Array.isArray(config.pushSubscriptions) ? config.pushSubscriptions : [];
+  if (subs.length > 0) {
+    const keys = loadOrCreateVapidKeys();
+    tasks.push(
+      dispatchSingleChannel(`pwa-push (${subs.length})`, async () => {
+        const expired = [];
+        let okCount = 0;
+        let lastErr = null;
+        await Promise.all(
+          subs.map(async (sub) => {
+            try {
+              await sendWebPush(sub, { title, body: message, level, source, tag: `${source}:${level}` }, keys);
+              okCount += 1;
+            } catch (err) {
+              lastErr = err;
+              if (err.statusCode === 404 || err.statusCode === 410) {
+                expired.push(sub.endpoint);
+              }
+            }
+          })
+        );
+        if (expired.length > 0) {
+          for (const ep of expired) removePushSubscription(ep);
+        }
+        if (okCount === 0 && lastErr) throw lastErr;
       })
     );
   }
@@ -444,12 +506,57 @@ function evaluateSystemNotifications(snapshot, { force = false } = {}) {
     ).catch(() => {});
   }
 
-  // 4. Festplatten (SMART, Abnutzung/Sektoren, Temperatur, Speicherplatz)
+  // 4. Festplatten (Verschwundene Platten, Sektor-Delta, SMART, Wear, Temp, Füllstand, plötzlicher Anstieg)
   const disks = snapshot?.storage?.disks || [];
+  if (!globalThis.__hsDiskTrack) {
+    globalThis.__hsDiskTrack = { seenMounts: new Set(), prevUsedPct: new Map(), prevBadSectors: new Map() };
+  }
+  const dt = globalThis.__hsDiskTrack;
+  const currentMounts = new Set(disks.map((d) => d.mountpoint).filter(Boolean));
+  if (config.triggers.diskMissing && dt.seenMounts.size > 0 && currentMounts.size > 0) {
+    for (const oldMnt of dt.seenMounts) {
+      if (!currentMounts.has(oldMnt)) {
+        notifyWithCooldown(
+          'diskMissing',
+          `disk:missing:${oldMnt}`,
+          `Festplatte ausgehängt / fehlt: ${oldMnt}`,
+          `Laufwerk ${oldMnt} ist nicht mehr gemountet oder reagiert nicht!`,
+          'crit',
+          'storage'
+        ).catch(() => {});
+      }
+    }
+  }
+  for (const m of currentMounts) dt.seenMounts.add(m);
   for (const d of disks) {
     const smartFailed = d.healthy === false || d.smartHealthy === false;
     const lt = d.lifetime || {};
     const badSectors = (lt.reallocatedSectors || 0) + (lt.pendingSectors || 0) + (lt.uncorrectableSectors || 0) + (lt.mediaErrors || 0);
+    const prevBad = dt.prevBadSectors.get(d.device);
+    if (config.triggers.smart && Number.isFinite(prevBad) && badSectors > prevBad) {
+      notifyWithCooldown(
+        'smart',
+        `disk:sector-delta:${d.device}:${badSectors}`,
+        `Neue Sektor-Fehler: ${d.label || d.device}`,
+        `Fehlerzähler auf ${d.device} gestiegen (${prevBad} → ${badSectors})! Sofort Backup prüfen.`,
+        'crit',
+        'storage'
+      ).catch(() => {});
+    }
+    dt.prevBadSectors.set(d.device, badSectors);
+
+    const prevPct = dt.prevUsedPct.get(d.mountpoint);
+    if (config.triggers.diskSpike && Number.isFinite(prevPct) && Number.isFinite(d.usedPercent) && d.usedPercent - prevPct >= 5) {
+      notifyWithCooldown(
+        'diskSpike',
+        `disk:spike:${d.mountpoint}`,
+        `Starkes Speicherwachstum: ${d.label || d.mountpoint}`,
+        `Belegung auf ${d.mountpoint} sprang von ${prevPct.toFixed(1)}% auf ${d.usedPercent.toFixed(1)}%.`,
+        'warn',
+        'storage'
+      ).catch(() => {});
+    }
+    if (Number.isFinite(d.usedPercent)) dt.prevUsedPct.set(d.mountpoint, d.usedPercent);
     if (config.triggers.smart && (smartFailed || badSectors > 0 || (Number.isFinite(lt.remainingLifePct) && lt.remainingLifePct <= 15))) {
       const reason = smartFailed
         ? 'SMART meldet kritischen Zustand'

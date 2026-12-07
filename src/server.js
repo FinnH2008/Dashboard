@@ -28,6 +28,7 @@ const {
   verifyToken
 } = require('./auth');
 const { attachTerminalUpgrade } = require('./terminal');
+const { loadOrCreateVapidKeys } = require('./webpush');
 const { collectSystemMetrics, triggerHostPower, getHostNetworkAddresses, diagnosePowerSensors } = require('./collectors/system');
 const {
   collectStorageMetrics,
@@ -758,6 +759,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ==================== PUSH NOTIFICATIONS ====================
+    if (req.method === 'GET' && pathname === '/api/notifications/push/vapid-public-key') {
+      const keys = loadOrCreateVapidKeys();
+      const st = getPublicNotificationState();
+      return sendJson(res, 200, { publicKey: keys.publicKey, subscriptionCount: st.pushSubscriptionCount || 0 });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/notifications/push/subscribe') {
+      const body = await readJsonBody(req);
+      const resSub = addPushSubscription({ ...body, userAgent: req.headers['user-agent'] || '' });
+      logAuditEvent(req, 'notifications.push.subscribe', 'PWA Push-Benachrichtigungen für Gerät aktiviert.', 'ok');
+      return sendJson(res, 200, resSub);
+    }
+
+    if (req.method === 'POST' && pathname === '/api/notifications/push/unsubscribe') {
+      const body = await readJsonBody(req);
+      const resUnsub = removePushSubscription(body.endpoint);
+      return sendJson(res, 200, resUnsub);
+    }
+
     if (req.method === 'GET' && pathname === '/api/notifications/state') {
       return sendJson(res, 200, getPublicNotificationState());
     }
