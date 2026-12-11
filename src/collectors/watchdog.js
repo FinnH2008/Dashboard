@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { collectDockerContainers, controlContainer } = require('./docker');
+const { collectDockerContainers, controlContainer, loadAutoUpdateConfig, runAutoUpdatePass } = require('./docker');
 const { notifyWatchdogEvent } = require('./notifications');
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');

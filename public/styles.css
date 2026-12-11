@@ -4196,3 +4196,20 @@ table:has(> #docker-full-tbody) td {
 #kpi-bat-bar { background: var(--accent-emerald); }
 #kpi-bat-bar.fill-amber { background: var(--accent-amber); }
 #kpi-bat-bar.fill-red { background: var(--accent-red); }
+
+/* ==================== Mobile-Feinschliff (Audit 390px) ==================== */
+@media (max-width: 680px) {
+  .topbar-controls { gap: 4px; }
+  .topbar-controls .icon-btn { padding: 0 8px; min-width: 34px; }
+  .topbar-crumb { font-size: 15px; }
+  .form-actions { flex-wrap: wrap; justify-content: stretch; }
+  .form-actions > .btn,
+  .form-actions > button { flex: 1 1 calc(50% - 10px); justify-content: center; }
+  .form-actions > .save-feedback { flex: 1 1 100%; }
+  .table-wrap, .data-table-wrap { -webkit-overflow-scrolling: touch; }
+  .data-table { table-layout: auto; }
+  .data-table td, .data-table th { white-space: normal; overflow-wrap: break-word; padding: 7px 6px; }
+  .data-table th { font-size: 10px; letter-spacing: 0; white-space: nowrap; }
+  .data-table td:first-child { white-space: nowrap; }
+  .data-table td .tag, .data-table td .mono { font-size: 11px; }
+}
