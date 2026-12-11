@@ -120,11 +120,67 @@ import {
     // Terminal
     termSocket: null,
     // SMB
-    smbData: null
+    smbData: null,
+    // Overview Interactions & Animations
+    telemetryHoverX: null,
+    telemetryPlot: null,
+    mediaHoverCat: null,
+    donutAnimKey: '',
+    donutAnimRaf: null
   };
 
   // ==================== HELPERS ====================
+  const animValueRafs = new WeakMap();
 
+  function prefersReducedMotion() {
+    return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function animateIntegerText(el, targetValue, duration = 560) {
+    if (!el) return;
+    const numericTarget = Number(targetValue);
+    if (!Number.isFinite(numericTarget)) return;
+    const target = Math.round(numericTarget);
+    const prevRaf = animValueRafs.get(el);
+
+    if (prefersReducedMotion()) {
+      if (prevRaf) cancelAnimationFrame(prevRaf);
+      animValueRafs.delete(el);
+      el.dataset.animTarget = String(target);
+      el.textContent = String(target);
+      return;
+    }
+
+    if (el.dataset.animTarget === String(target) && el.textContent.trim() === String(target)) {
+      return;
+    }
+
+    if (prevRaf) cancelAnimationFrame(prevRaf);
+    const parsedCur = Number.parseInt(el.textContent, 10);
+    const from = Number.isFinite(parsedCur) ? parsedCur : 0;
+    el.dataset.animTarget = String(target);
+
+    if (from === target) {
+      el.textContent = String(target);
+      return;
+    }
+
+    const startTime = performance.now();
+    const tick = (now) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, Math.max(0, elapsed / duration));
+      const eased = 1 - Math.pow(1 - t, 3);
+      const val = Math.round(from + (target - from) * eased);
+      el.textContent = String(val);
+      if (t < 1) {
+        animValueRafs.set(el, requestAnimationFrame(tick));
+      } else {
+        el.textContent = String(target);
+        animValueRafs.delete(el);
+      }
+    };
+    animValueRafs.set(el, requestAnimationFrame(tick));
+  }
 
   function getDefaultDiskMount(fallback = '/mnt/daten') {
     const disks = state.snapshot?.storage?.disks || [];
@@ -503,7 +559,7 @@ import {
     if (viewName === 'overview') {
       requestAnimationFrame(() => {
         drawTelemetryChart();
-        drawMediaDonut();
+        animateMediaDonut(true);
       });
     } else if (viewName === 'files') {
       if (state.filesTrashMode) loadTrashView();
@@ -1115,9 +1171,14 @@ import {
     document.getElementById('server-title').textContent = sys.hostname;
     const netInfo = getNetworkAccessInfo();
     const ipEl = document.getElementById('host-ip');
+    const modeSuffix = netInfo.mode === 'tailscale' ? ' · Tailscale' : netInfo.mode === 'lan' ? ' · Lokal' : '';
+    const activeHostLabel = `${netInfo.activeHost || sys.ipAddress}${modeSuffix}`;
     if (ipEl) {
-      const modeSuffix = netInfo.mode === 'tailscale' ? ' · Tailscale' : netInfo.mode === 'lan' ? ' · Lokal' : '';
-      ipEl.textContent = `${netInfo.activeHost || sys.ipAddress}${modeSuffix}`;
+      ipEl.textContent = activeHostLabel;
+    }
+    const liveMetaEl = document.getElementById('overview-live-meta');
+    if (liveMetaEl) {
+      liveMetaEl.textContent = `${sys.hostname} · Laufzeit ${formatUptime(sys.uptimeSeconds)} · ${activeHostLabel}`;
     }
     updateNetworkContextBadge();
     document.getElementById('host-subtitle').textContent =
@@ -1230,15 +1291,22 @@ import {
 
   function renderNetActivityBars() {
     const container = document.getElementById('net-activity-bars');
+    if (!container) return;
     const slice = state.history.slice(-16);
     const maxVal = Math.max(0.05, ...slice.map((p) => p.netRxMB + p.netTxMB));
-    const cells = [];
+    if (container.childElementCount !== 16) {
+      container.innerHTML = Array.from(
+        { length: 16 },
+        () => '<div class="mini-bar-cell"><div class="mini-bar-inner" style="height:8%"></div></div>'
+      ).join('');
+    }
+    const cells = container.children;
     for (let i = 0; i < 16; i += 1) {
       const point = slice[slice.length - 16 + i];
       const h = point ? Math.max(10, Math.min(100, Math.round(((point.netRxMB + point.netTxMB) / maxVal) * 100))) : 8;
-      cells.push(`<div class="mini-bar-cell"><div class="mini-bar-inner" style="height:${h}%"></div></div>`);
+      const bar = cells[i]?.firstElementChild;
+      if (bar) bar.style.height = `${h}%`;
     }
-    container.innerHTML = cells.join('');
   }
 
   function drawTelemetryChart() {
@@ -1263,6 +1331,7 @@ import {
 
     const gridColor = getCssVar('--grid-line');
     const textColor = getCssVar('--text-muted');
+    const surfaceBg = getCssVar('--bg-surface');
     const blue = getCssVar('--accent-blue');
     const emerald = getCssVar('--accent-emerald');
     const amber = getCssVar('--accent-amber');
@@ -1360,42 +1429,62 @@ import {
       return pad.left + Math.max(0, Math.min(1, ratio)) * plotW;
     }
 
+    function pointY(v) {
+      const clamped = Math.max(0, Math.min(maxY, v));
+      return pad.top + plotH - (clamped / maxY) * plotH;
+    }
+
+    function drawLiveBeacon(x, y, color) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.beginPath();
+      ctx.arc(x, y, 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = surfaceBg;
+      ctx.stroke();
+    }
+
     function drawSeries(values, color, fillAlpha) {
       if (values.length === 0) return;
 
       if (values.length === 1) {
-        const clamped = Math.max(0, Math.min(maxY, values[0]));
-        const x = pointX(visiblePoints[0].ts);
-        const y = pad.top + plotH - (clamped / maxY) * plotH;
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
+        drawLiveBeacon(pointX(visiblePoints[0].ts), pointY(values[0]), color);
         return;
       }
 
-      let firstX = pad.left;
-      let lastX = pad.left;
-      let lastY = pad.top + plotH;
+      const pts = values.map((v, idx) => ({
+        x: pointX(visiblePoints[idx].ts),
+        y: pointY(v)
+      }));
+      const firstX = pts[0].x;
+      const lastX = pts[pts.length - 1].x;
+      const lastY = pts[pts.length - 1].y;
 
       ctx.beginPath();
-      values.forEach((v, idx) => {
-        const x = pointX(visiblePoints[idx].ts);
-        const clamped = Math.max(0, Math.min(maxY, v));
-        const y = pad.top + plotH - (clamped / maxY) * plotH;
-        if (idx === 0) {
-          firstX = x;
-          ctx.moveTo(x, y);
-        } else {
-          ctx.lineTo(x, y);
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i += 1) {
+          const mx = (pts[i].x + pts[i + 1].x) / 2;
+          const my = (pts[i].y + pts[i + 1].y) / 2;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
         }
-        lastX = x;
-        lastY = y;
-      });
+        ctx.lineTo(lastX, lastY);
+      }
 
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.85;
+      ctx.lineWidth = 2;
       ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
       ctx.stroke();
 
       ctx.lineTo(lastX, pad.top + plotH);
@@ -1410,14 +1499,11 @@ import {
       ctx.fill();
       ctx.restore();
 
-      ctx.beginPath();
-      ctx.arc(lastX, lastY, 3, 0, Math.PI * 2);
-      ctx.fillStyle = color;
-      ctx.fill();
+      drawLiveBeacon(lastX, lastY, color);
     }
 
-    drawSeries(seriesA, colorA, 0.14);
-    drawSeries(seriesB, colorB, 0.11);
+    drawSeries(seriesA, colorA, 0.22);
+    drawSeries(seriesB, colorB, 0.15);
 
     const lastA = seriesA[seriesA.length - 1] ?? 0;
     const lastB = seriesB[seriesB.length - 1] ?? 0;
@@ -1426,6 +1512,94 @@ import {
       if (unit === 'KB/s') return `${v >= 100 ? Math.round(v) : v.toFixed(1)} KB/s`;
       return `${v.toFixed(1)} MB/s`;
     };
+
+    state.telemetryPlot = {
+      w,
+      h,
+      pad,
+      plotW,
+      plotH,
+      startTs,
+      rangeMs,
+      visiblePoints,
+      seriesA,
+      seriesB,
+      labelA,
+      labelB,
+      colorA,
+      colorB,
+      unit,
+      maxY
+    };
+
+    const tooltipEl = document.getElementById('telemetry-tooltip');
+    if (
+      state.telemetryHoverX !== null &&
+      visiblePoints.length > 0 &&
+      state.telemetryHoverX >= pad.left - 8 &&
+      state.telemetryHoverX <= w - pad.right + 8
+    ) {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < visiblePoints.length; i += 1) {
+        const dist = Math.abs(pointX(visiblePoints[i].ts) - state.telemetryHoverX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      const pt = visiblePoints[bestIdx];
+      const hx = pointX(pt.ts);
+      const yA = pointY(seriesA[bestIdx] ?? 0);
+      const yB = pointY(seriesB[bestIdx] ?? 0);
+
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = getCssVar('--border-strong');
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, pad.top);
+      ctx.lineTo(hx, pad.top + plotH);
+      ctx.stroke();
+      ctx.restore();
+
+      [
+        { y: yA, color: colorA },
+        { y: yB, color: colorB }
+      ].forEach((dot) => {
+        ctx.beginPath();
+        ctx.arc(hx, dot.y, 4.2, 0, Math.PI * 2);
+        ctx.fillStyle = dot.color;
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = surfaceBg;
+        ctx.stroke();
+      });
+
+      if (tooltipEl) {
+        tooltipEl.innerHTML = `
+          <div class="chart-tooltip-ts">${escapeHtml(fmtAxisTs(pt.ts))}</div>
+          <div class="chart-tooltip-row">
+            <span class="chart-tooltip-lbl"><span class="chart-tooltip-swatch" style="background:${colorA}"></span>${escapeHtml(labelA)}</span>
+            <strong class="mono">${escapeHtml(fmt(seriesA[bestIdx] ?? 0))}</strong>
+          </div>
+          <div class="chart-tooltip-row">
+            <span class="chart-tooltip-lbl"><span class="chart-tooltip-swatch" style="background:${colorB}"></span>${escapeHtml(labelB)}</span>
+            <strong class="mono">${escapeHtml(fmt(seriesB[bestIdx] ?? 0))}</strong>
+          </div>
+        `;
+        tooltipEl.classList.remove('hidden');
+        const tipW = tooltipEl.offsetWidth || 156;
+        let tipLeft = hx + 12;
+        if (tipLeft + tipW > w - 4) {
+          tipLeft = hx - tipW - 12;
+        }
+        tipLeft = Math.max(4, Math.min(w - tipW - 4, tipLeft));
+        tooltipEl.style.left = `${Math.round(tipLeft)}px`;
+      }
+    } else if (tooltipEl) {
+      tooltipEl.classList.add('hidden');
+    }
 
     const latestVisible = visiblePoints[visiblePoints.length - 1] || lastHistoryPoint;
     const standStr = latestVisible ? formatTimeShort(latestVisible.ts) : '—';
@@ -1462,15 +1636,17 @@ import {
     document.getElementById('overview-media-categories').innerHTML = media.categories
       .map((cat) => {
         const color = CATEGORY_COLORS[cat.id] || CATEGORY_COLORS.other;
+        const pct = Math.min(100, Number(cat.percent || 0));
         const topExts = Array.isArray(cat.topExtensions) && cat.topExtensions.length > 0
           ? ` · ${cat.topExtensions.slice(0, 3).map((e) => `${e.ext} (${formatBytesDecimal(e.bytes)})`).join(', ')}`
           : '';
         return `
-          <div class="media-cat-row">
+          <div class="media-cat-row" data-media-cat="${escapeHtml(cat.id)}">
             <span class="media-cat-dot" style="background:${color}"></span>
             <div class="media-cat-info">
               <div class="media-cat-name">${escapeHtml(cat.label)}</div>
-              <div class="media-cat-count mono">${formatNumber(cat.count)} Dateien · ${cat.percent.toFixed(1)}%${escapeHtml(topExts)}</div>
+              <div class="media-cat-count mono">${formatNumber(cat.count)} Dateien · ${pct.toFixed(1)}%${escapeHtml(topExts)}</div>
+              <div class="media-cat-bar"><span style="width:${pct.toFixed(1)}%;background:${color}"></span></div>
             </div>
             <div class="media-cat-size mono">${formatBytesDecimal(cat.bytes)}</div>
           </div>
@@ -1478,10 +1654,41 @@ import {
       })
       .join('');
 
-    drawMediaDonut();
+    const key = (media.categories || []).map((c) => `${c.id}:${c.bytes}`).join('|');
+    if (key !== state.donutAnimKey) {
+      state.donutAnimKey = key;
+      animateMediaDonut(true);
+    } else {
+      drawMediaDonut(1);
+    }
   }
 
-  function drawMediaDonut() {
+  function animateMediaDonut(force = false) {
+    if (state.donutAnimRaf) {
+      cancelAnimationFrame(state.donutAnimRaf);
+      state.donutAnimRaf = null;
+    }
+    if (prefersReducedMotion() || !force) {
+      drawMediaDonut(1);
+      return;
+    }
+    const duration = 620;
+    const startTime = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - startTime) / duration));
+      const eased = 1 - Math.pow(1 - t, 3);
+      drawMediaDonut(eased);
+      if (t < 1) {
+        state.donutAnimRaf = requestAnimationFrame(step);
+      } else {
+        state.donutAnimRaf = null;
+        drawMediaDonut(1);
+      }
+    };
+    state.donutAnimRaf = requestAnimationFrame(step);
+  }
+
+  function drawMediaDonut(progress = 1) {
     const canvas = document.getElementById('media-donut-canvas');
     if (!canvas || !state.snapshot) return;
     const dpr = window.devicePixelRatio || 1;
@@ -1498,29 +1705,45 @@ import {
     const total = categories.reduce((s, c) => s + c.bytes, 0);
     const cx = size / 2;
     const cy = size / 2;
-    const radius = 64;
+    const radius = 63;
     const thickness = 16;
 
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = getCssVar('--bg-elevated');
+    ctx.lineWidth = thickness;
+    ctx.stroke();
+
     if (total <= 0) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.strokeStyle = getCssVar('--bg-elevated');
-      ctx.lineWidth = thickness;
-      ctx.stroke();
       return;
     }
 
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    if (p <= 0.001) return;
+
     let startAngle = -Math.PI / 2;
-    const gap = 0.03;
+    const gap = 0.035;
     categories.forEach((cat) => {
       if (cat.bytes <= 0) return;
-      const sliceAngle = (cat.bytes / total) * Math.PI * 2;
-      const drawAngle = Math.max(0.02, sliceAngle - gap);
+      const sliceAngle = (cat.bytes / total) * Math.PI * 2 * p;
+      const drawAngle = Math.max(0.015 * p, sliceAngle - gap * p);
+      const isHovered = state.mediaHoverCat === cat.id;
+      const hasHover = Boolean(state.mediaHoverCat);
+      const r = isHovered ? radius + 3 : radius;
+      const lw = isHovered ? thickness + 2.5 : thickness;
+      const capRound = drawAngle > 0.2;
+      const capPad = capRound ? 0.055 : 0;
+
+      ctx.save();
+      ctx.globalAlpha = hasHover && !isHovered ? 0.36 : 1;
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, startAngle, startAngle + drawAngle);
+      ctx.lineCap = capRound ? 'round' : 'butt';
+      ctx.arc(cx, cy, r, startAngle + capPad, startAngle + Math.max(0.01, drawAngle - capPad * 2));
       ctx.strokeStyle = CATEGORY_COLORS[cat.id] || CATEGORY_COLORS.other;
-      ctx.lineWidth = thickness;
+      ctx.lineWidth = lw;
       ctx.stroke();
+      ctx.restore();
+
       startAngle += sliceAngle;
     });
   }
@@ -2037,7 +2260,7 @@ import {
               </div>
               ${svc.description ? `<p class="service-desc" style="margin-top:6px;">${escapeHtml(svc.description)}</p>` : ''}
             </div>
-            <div class="service-url mono">${escapeHtml(href)} ↗</div>
+            <div class="service-url mono">${escapeHtml(href)} <span class="service-arrow" aria-hidden="true">↗</span></div>
           </a>
         `;
       })
@@ -7172,7 +7395,7 @@ import {
       ring.style.strokeDashoffset = String((circumference * (1 - score / 100)).toFixed(2));
     }
     const valEl = document.getElementById('health-score-val');
-    if (valEl) valEl.textContent = String(score);
+    if (valEl) animateIntegerText(valEl, score, 600);
 
     const titleEl = document.getElementById('health-score-title');
     const badgeEl = document.getElementById('health-score-badge');
@@ -8249,6 +8472,60 @@ import {
     });
   }
 
+  function initOverviewInteractions() {
+    const overviewEl = document.getElementById('view-overview');
+    if (overviewEl) {
+      overviewEl.addEventListener('pointermove', (e) => {
+        if (prefersReducedMotion()) return;
+        if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+        const card = e.target.closest('#overview-health-card, .kpi-card');
+        if (!card || !overviewEl.contains(card)) return;
+        const rect = card.getBoundingClientRect();
+        card.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+        card.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+      });
+    }
+
+    const telemetryCanvas = document.getElementById('telemetry-canvas');
+    if (telemetryCanvas) {
+      telemetryCanvas.addEventListener('pointermove', (e) => {
+        const rect = telemetryCanvas.getBoundingClientRect();
+        state.telemetryHoverX = e.clientX - rect.left;
+        drawTelemetryChart();
+      });
+      telemetryCanvas.addEventListener('pointerleave', () => {
+        if (state.telemetryHoverX !== null) {
+          state.telemetryHoverX = null;
+          drawTelemetryChart();
+        }
+      });
+    }
+
+    const mediaCatsEl = document.getElementById('overview-media-categories');
+    if (mediaCatsEl) {
+      mediaCatsEl.addEventListener('mouseover', (e) => {
+        const row = e.target.closest('.media-cat-row[data-media-cat]');
+        if (!row) return;
+        const catId = row.dataset.mediaCat || null;
+        if (catId !== state.mediaHoverCat) {
+          state.mediaHoverCat = catId;
+          drawMediaDonut(1);
+        }
+      });
+      mediaCatsEl.addEventListener('mouseout', (e) => {
+        const row = e.target.closest('.media-cat-row[data-media-cat]');
+        if (!row) return;
+        if (e.relatedTarget && row.contains(e.relatedTarget)) return;
+        const nextRow = e.relatedTarget?.closest?.('.media-cat-row[data-media-cat]');
+        if (nextRow && mediaCatsEl.contains(nextRow)) return;
+        if (state.mediaHoverCat !== null) {
+          state.mediaHoverCat = null;
+          drawMediaDonut(1);
+        }
+      });
+    }
+  }
+
   // ==================== BOOT ====================
   async function init() {
     initTheme();
@@ -8258,6 +8535,7 @@ import {
     initNetworkContext();
     initDriveTesterEvents();
     bindEvents();
+    initOverviewInteractions();
     localStorage.removeItem('hs_mode');
     const urlView = new URLSearchParams(window.location.search).get('view');
     if (urlView && VIEW_TITLES[urlView]) {

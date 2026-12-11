@@ -4213,3 +4213,795 @@ table:has(> #docker-full-tbody) td {
   .data-table td:first-child { white-space: nowrap; }
   .data-table td .tag, .data-table td .mono { font-size: 11px; }
 }
+
+/* ==================== OVERVIEW COCKPIT REDESIGN & ANIMATIONS ==================== */
+@keyframes ovCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(11px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ovSheen {
+  0% {
+    transform: translateX(-120%);
+  }
+  55%,
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@keyframes ovRadarPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes ovRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ovDotBeat {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-emerald) 45%, transparent);
+  }
+  60% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+/* Gestaffelte Einblend-Choreografie beim Öffnen der Startseite */
+#view-overview.active {
+  animation: none;
+}
+#view-overview.active .overview-header {
+  animation: ovCardIn 380ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both;
+}
+#view-overview.active #overview-health-card {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+}
+#view-overview.active .kpi-card:nth-child(1) {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 70ms both;
+}
+#view-overview.active .kpi-card:nth-child(2) {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 105ms both;
+}
+#view-overview.active .kpi-card:nth-child(3) {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+#view-overview.active .kpi-card:nth-child(4) {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 175ms both;
+}
+#view-overview.active .kpi-card:nth-child(5) {
+  animation: ovCardIn 420ms cubic-bezier(0.22, 1, 0.36, 1) 210ms both;
+}
+#view-overview.active .overview-widget:not([data-widget-id="kpis"]):nth-child(2) {
+  animation: ovCardIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 170ms both;
+}
+#view-overview.active .overview-widget:not([data-widget-id="kpis"]):nth-child(3) {
+  animation: ovCardIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 205ms both;
+}
+#view-overview.active .overview-widget:not([data-widget-id="kpis"]):nth-child(4) {
+  animation: ovCardIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+#view-overview.active .overview-widget:not([data-widget-id="kpis"]):nth-child(5) {
+  animation: ovCardIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 275ms both;
+}
+#view-overview.active .overview-widget:not([data-widget-id="kpis"]):nth-child(n + 6) {
+  animation: ovCardIn 440ms cubic-bezier(0.22, 1, 0.36, 1) 310ms both;
+}
+
+/* Tiefenwirkung & Oberflächen exklusiv auf der Startseite */
+#view-overview .card {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 46%, var(--bg-surface)) 0%,
+    var(--bg-surface) 100%
+  );
+  border-radius: 14px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    0 10px 28px -18px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="light"] #view-overview .card,
+[data-theme="studio-light"] #view-overview .card {
+  background: linear-gradient(180deg, #ffffff 0%, #fafafd 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(15, 23, 42, 0.05),
+    0 10px 26px -18px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="oled"] #view-overview .card {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 60%, var(--bg-surface)) 0%,
+    var(--bg-surface) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px -16px rgba(0, 0, 0, 0.85);
+}
+
+/* Cockpit Header */
+.overview-header > div:first-child {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.overview-header h2 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+#btn-customize-overview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 9px;
+}
+
+/* Health-Score-Hero */
+#overview-health-card {
+  --health-tint: var(--accent-emerald);
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "ring body actions"
+    "ring pills actions";
+  align-items: center;
+  column-gap: 20px;
+  row-gap: 8px;
+  padding: 20px 22px;
+  margin-bottom: 2px;
+  border-color: var(--border);
+  position: relative;
+  overflow: hidden;
+}
+
+#overview-health-card.health-ok {
+  --health-tint: var(--accent-emerald);
+  border-color: var(--border);
+}
+
+#overview-health-card.health-warn {
+  --health-tint: var(--accent-amber);
+  border-color: var(--border);
+}
+
+#overview-health-card.health-crit {
+  --health-tint: var(--accent-red);
+  border-color: var(--border);
+}
+
+#overview-health-card::before {
+  content: "";
+  position: absolute;
+  left: -40px;
+  top: -60px;
+  width: 260px;
+  height: 220px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--health-tint) 0%, transparent 70%);
+  opacity: 0.13;
+  filter: blur(22px);
+  pointer-events: none;
+  z-index: 0;
+  transition: background 400ms ease, opacity 400ms ease;
+}
+
+[data-theme="light"] #overview-health-card::before,
+[data-theme="studio-light"] #overview-health-card::before {
+  opacity: 0.085;
+}
+
+#overview-health-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+#overview-health-card .health-ring-wrap {
+  grid-area: ring;
+  width: 88px;
+  height: 88px;
+}
+
+.health-ring-ticks {
+  fill: none;
+  stroke: var(--border-strong);
+  stroke-width: 1.4;
+  stroke-dasharray: 2 5.4;
+  opacity: 0.72;
+  transform-origin: 44px 44px;
+  animation: ovRingSpin 48s linear infinite;
+}
+
+#overview-health-card .health-ring-bg {
+  stroke: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  stroke-width: 6.5;
+}
+
+#overview-health-card .health-ring-progress {
+  stroke: var(--health-tint);
+  stroke-width: 6.5;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--health-tint) 42%, transparent));
+  transition: stroke-dashoffset 820ms cubic-bezier(0.22, 1, 0.36, 1), stroke 350ms ease;
+}
+
+#overview-health-card .health-ring-value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+#overview-health-card .health-score-body {
+  grid-area: body;
+}
+
+#overview-health-card .health-score-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+#overview-health-card #health-score-badge {
+  background: color-mix(in srgb, var(--health-tint) 15%, transparent);
+  border-color: color-mix(in srgb, var(--health-tint) 32%, transparent);
+  color: var(--health-tint);
+}
+
+#overview-health-card .health-pulse-dot {
+  position: relative;
+  background: var(--health-tint);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--health-tint) 22%, transparent);
+}
+
+#overview-health-card .health-pulse-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--health-tint);
+  animation: ovRadarPulse 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+#overview-health-card .health-pills {
+  grid-area: pills;
+  margin-top: 2px;
+}
+
+#overview-health-card .health-pill {
+  padding: 5px 11px;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+#overview-health-card .health-pill.pill-ok {
+  background: var(--accent-emerald-soft);
+  border-color: color-mix(in srgb, var(--accent-emerald) 28%, transparent);
+  color: var(--accent-emerald);
+}
+
+#overview-health-card .health-pill.pill-warn {
+  background: var(--accent-amber-soft);
+  border-color: color-mix(in srgb, var(--accent-amber) 34%, transparent);
+  color: var(--accent-amber);
+}
+
+#overview-health-card .health-pill.pill-crit {
+  background: var(--accent-red-soft);
+  border-color: color-mix(in srgb, var(--accent-red) 38%, transparent);
+  color: var(--accent-red);
+}
+
+#overview-health-card .health-pill:hover {
+  transform: translateY(-1px);
+  border-color: var(--border-strong);
+}
+
+#overview-health-card .health-pill:active {
+  transform: scale(0.97);
+}
+
+#overview-health-card .health-score-actions {
+  grid-area: actions;
+}
+
+#btn-quick-speedtest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 9px;
+}
+
+/* Schwebende Einzel-KPI-Karten */
+#view-overview .kpi-grid {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  overflow: visible;
+  gap: 12px;
+}
+
+#view-overview .kpi-card {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 16px 17px;
+  position: relative;
+  overflow: hidden;
+  gap: 10px;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 220ms ease;
+}
+
+.kpi-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kpi-title-group .kpi-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kpi-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+}
+
+.kpi-card[data-kpi="cpu"] .kpi-icon {
+  background: var(--accent-blue-soft);
+  border-color: color-mix(in srgb, var(--accent-blue) 22%, transparent);
+  color: var(--accent-blue);
+}
+
+.kpi-card[data-kpi="battery"] .kpi-icon,
+.kpi-card[data-kpi="ram"] .kpi-icon {
+  background: var(--accent-emerald-soft);
+  border-color: color-mix(in srgb, var(--accent-emerald) 22%, transparent);
+  color: var(--accent-emerald);
+}
+
+.kpi-card[data-kpi="network"] .kpi-icon {
+  background: var(--accent-teal-soft);
+  border-color: color-mix(in srgb, var(--accent-teal) 24%, transparent);
+  color: var(--accent-teal);
+}
+
+.kpi-card[data-kpi="pool"] .kpi-icon {
+  background: var(--accent-amber-soft);
+  border-color: color-mix(in srgb, var(--accent-amber) 24%, transparent);
+  color: var(--accent-amber);
+}
+
+#view-overview .kpi-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+#view-overview .kpi-value-row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  column-gap: 6px;
+}
+
+#view-overview .kpi-value,
+#view-overview .kpi-sub {
+  white-space: nowrap;
+}
+
+#view-overview .kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+@media (min-width: 1181px) {
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) {
+    gap: 10px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-card {
+    padding: 14px 14px;
+    gap: 8px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-icon {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-icon svg {
+    width: 12px;
+    height: 12px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-title-group {
+    gap: 6px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-value {
+    font-size: 21px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-value-sm {
+    font-size: 13.5px;
+  }
+  #view-overview .kpi-grid:has(#kpi-battery-card:not(.hidden)) .kpi-sub {
+    font-size: 11px;
+  }
+}
+
+#view-overview .progress-track {
+  height: 6px;
+  border-radius: 999px;
+}
+
+#view-overview .progress-fill {
+  border-radius: 999px;
+  position: relative;
+  overflow: hidden;
+  transition: width 540ms cubic-bezier(0.22, 1, 0.36, 1), background-color 300ms ease;
+}
+
+#view-overview .progress-fill:not(.progress-indeterminate)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+  animation: ovSheen 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+#view-overview .mini-bars {
+  height: 22px;
+  gap: 3px;
+}
+
+#view-overview .mini-bar-cell {
+  border-radius: 3px;
+}
+
+#view-overview .mini-bar-inner {
+  border-radius: 3px;
+  background: linear-gradient(180deg, var(--accent-teal) 0%, var(--accent-blue) 100%);
+  opacity: 0.78;
+  transition: height 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
+}
+
+#view-overview .mini-bar-cell:last-child .mini-bar-inner {
+  opacity: 1;
+}
+
+/* Pointer-Spotlight & Hover-Effekte (nur auf Zeigegeräten) */
+@media (hover: hover) and (pointer: fine) {
+  #overview-health-card::after,
+  #view-overview .kpi-card::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(
+      260px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(255, 255, 255, 0.055),
+      transparent 70%
+    );
+    opacity: 0;
+    transition: opacity 220ms ease;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  [data-theme="light"] #overview-health-card::after,
+  [data-theme="studio-light"] #overview-health-card::after,
+  [data-theme="light"] #view-overview .kpi-card::after,
+  [data-theme="studio-light"] #view-overview .kpi-card::after {
+    background: radial-gradient(
+      260px circle at var(--mx, 50%) var(--my, 50%),
+      rgba(15, 23, 42, 0.035),
+      transparent 70%
+    );
+  }
+
+  #overview-health-card:hover::after,
+  #view-overview .kpi-card:hover::after {
+    opacity: 1;
+  }
+
+  #view-overview .kpi-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 10px 26px -14px rgba(0, 0, 0, 0.55);
+  }
+
+  [data-theme="light"] #view-overview .kpi-card:hover,
+  [data-theme="studio-light"] #view-overview .kpi-card:hover {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.95),
+      0 10px 26px -14px rgba(15, 23, 42, 0.16);
+  }
+}
+
+/* Telemetrie-Chart-Tooltip & Segmented Pills */
+#view-overview .segmented-sm {
+  border-radius: 9px;
+  padding: 3px;
+}
+
+#view-overview .seg-btn {
+  border-radius: 6px;
+}
+
+#view-overview .seg-btn.active {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+.chart-tooltip {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  z-index: 5;
+  min-width: 148px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--bg-surface));
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 20px -6px rgba(0, 0, 0, 0.42);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+
+.chart-tooltip-ts {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.chart-tooltip-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+
+.chart-tooltip-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+/* Mediathek-Kategorien, Festplatten & Apps */
+#view-overview .media-cat-row {
+  padding: 5px 8px;
+  margin: 0 -8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#view-overview .media-cat-row:hover {
+  background: var(--bg-hover);
+  transform: translateX(2px);
+}
+
+.media-cat-bar {
+  height: 2.5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  margin-top: 4px;
+  overflow: hidden;
+}
+
+.media-cat-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#view-overview .disk-card,
+#view-overview .service-tile {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, background-color 180ms ease, box-shadow 200ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #view-overview .disk-card:hover,
+  #view-overview .service-tile:hover {
+    transform: translateY(-2px);
+    border-color: var(--border-strong);
+  }
+}
+
+.service-arrow {
+  display: inline-block;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#view-overview .service-tile:hover .service-arrow {
+  transform: translate(2px, -2px);
+}
+
+#view-overview .status-dot.up {
+  animation: ovDotBeat 2.8s ease-in-out infinite;
+}
+
+.disk-top {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.disk-title-wrap {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.disk-badges {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+@media (min-width: 681px) {
+  #view-overview .data-table th,
+  #view-overview .data-table td {
+    padding: 9px 7px;
+  }
+
+  #view-overview .data-table td:first-child {
+    max-width: 185px;
+  }
+
+  #view-overview .data-table td:first-child .muted-text,
+  #view-overview .data-table td:first-child .mono {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #view-overview .table-actions-row {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+
+  #view-overview .table-actions-row .btn-xs {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+}
+
+/* Mobile-Feinschliff für die neue Startseite */
+@media (max-width: 780px) {
+  #overview-health-card {
+    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-areas:
+      "ring body"
+      "pills pills"
+      "actions actions";
+    padding: 15px 16px;
+    column-gap: 14px;
+    row-gap: 10px;
+  }
+
+  #overview-health-card .health-score-top {
+    gap: 6px 8px;
+  }
+
+  #overview-health-card .health-score-title {
+    flex: 1 1 140px;
+    min-width: 0;
+    font-size: 14.5px;
+    line-height: 1.25;
+  }
+
+  #overview-health-card .health-ring-wrap {
+    width: 74px;
+    height: 74px;
+  }
+
+  #overview-health-card .health-ring-value {
+    font-size: 19px;
+  }
+
+  #overview-health-card .health-score-actions {
+    width: 100%;
+  }
+
+  #overview-health-card .health-score-actions .btn-secondary {
+    width: 100%;
+  }
+}
+
+@media (max-width: 680px) {
+  #view-overview .overview-header {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  #view-overview .overview-header .section-actions {
+    flex: 0 0 auto;
+  }
+
+  #view-overview .kpi-grid {
+    gap: 10px;
+  }
+
+  #view-overview .kpi-card {
+    padding: 14px 15px;
+  }
+
+  #view-overview .kpi-value {
+    font-size: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #view-overview.active .overview-header,
+  #view-overview.active #overview-health-card,
+  #view-overview.active .kpi-card,
+  #view-overview.active .overview-widget,
+  #overview-health-card .health-ring-ticks,
+  #overview-health-card .health-pulse-dot::after,
+  #view-overview .progress-fill::after,
+  #view-overview .status-dot.up {
+    animation: none !important;
+  }
+
+  #overview-health-card .health-ring-progress,
+  #overview-health-card .health-pill,
+  #view-overview .kpi-card,
+  #view-overview .progress-fill,
+  #view-overview .mini-bar-inner,
+  #view-overview .media-cat-row,
+  #view-overview .media-cat-bar > span,
+  #view-overview .disk-card,
+  #view-overview .service-tile,
+  .service-arrow {
+    transition: none !important;
+  }
+}
+

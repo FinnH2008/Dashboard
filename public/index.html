@@ -186,13 +186,16 @@
         </div>
       <!-- ==================== VIEW: OVERVIEW ==================== -->
       <section class="view-section active" id="view-overview">
-        <div class="section-header">
+        <div class="section-header overview-header">
           <div>
             <h2>System-Cockpit</h2>
-            <p class="section-subtitle">Kompakte Live-Übersicht — Widgets lassen sich jederzeit ein-/ausblenden und sortieren</p>
+            <p class="section-subtitle" id="overview-live-meta">Kompakte Live-Übersicht — Widgets lassen sich jederzeit ein-/ausblenden und sortieren</p>
           </div>
           <div class="section-actions">
-            <button class="btn-secondary btn-sm" id="btn-customize-overview">Übersicht anpassen</button>
+            <button class="btn-secondary btn-sm" id="btn-customize-overview">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="2" y1="14" x2="6" y2="14"></line><line x1="10" y1="8" x2="14" y2="8"></line><line x1="18" y1="16" x2="22" y2="16"></line></svg>
+              <span>Übersicht anpassen</span>
+            </button>
           </div>
         </div>
 
@@ -215,6 +218,7 @@
         <article class="card health-score-card" id="overview-health-card">
           <div class="health-ring-wrap" aria-hidden="true">
             <svg class="health-ring-svg" viewBox="0 0 88 88">
+              <circle class="health-ring-ticks" cx="44" cy="44" r="29"></circle>
               <circle class="health-ring-bg" cx="44" cy="44" r="36"></circle>
               <circle class="health-ring-progress" id="health-ring-progress" cx="44" cy="44" r="36"></circle>
             </svg>
@@ -230,10 +234,13 @@
               <span class="tag mono" id="health-score-badge">Prüfe…</span>
             </div>
             <p class="panel-subtitle" id="health-score-summary">Echtzeit-Bewertung aus CPU, RAM, Festplatten (SMART), Temperaturen &amp; Docker-Status</p>
-            <div class="health-pills" id="health-score-pills"></div>
           </div>
+          <div class="health-pills" id="health-score-pills"></div>
           <div class="health-score-actions">
-            <button type="button" class="btn-secondary btn-sm" id="btn-quick-speedtest" data-goto="host">LAN-Speedtest</button>
+            <button type="button" class="btn-secondary btn-sm" id="btn-quick-speedtest" data-goto="host">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+              <span>LAN-Speedtest</span>
+            </button>
           </div>
         </article>
 
@@ -242,9 +249,14 @@
           <!-- Widget 1: KPIs -->
           <div class="overview-widget span-12" data-widget-id="kpis">
             <div class="kpi-grid">
-              <article class="card kpi-card">
+              <article class="card kpi-card" data-kpi="cpu">
                 <div class="kpi-header">
-                  <span class="kpi-label">Prozessor (CPU)</span>
+                  <span class="kpi-title-group">
+                    <span class="kpi-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><rect x="9" y="9" width="6" height="6"></rect><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"></path></svg>
+                    </span>
+                    <span class="kpi-label">CPU</span>
+                  </span>
                   <span class="kpi-badge mono" id="kpi-cpu-temp">— °C</span>
                 </div>
                 <div class="kpi-value-row">
@@ -258,9 +270,14 @@
                 <p class="kpi-footnote mono" id="kpi-power-info">Strom: —</p>
               </article>
 
-              <article class="card kpi-card hidden" id="kpi-battery-card">
+              <article class="card kpi-card hidden" id="kpi-battery-card" data-kpi="battery">
                 <div class="kpi-header">
-                  <span class="kpi-label">Akku / Strom</span>
+                  <span class="kpi-title-group">
+                    <span class="kpi-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="17" height="10" rx="2"></rect><line x1="22" y1="11" x2="22" y2="13"></line><path d="M10.5 9.5 8.5 12h3l-2 2.5"></path></svg>
+                    </span>
+                    <span class="kpi-label">Akku</span>
+                  </span>
                   <span class="kpi-badge mono" id="kpi-bat-status">—</span>
                 </div>
                 <div class="kpi-value-row">
@@ -273,9 +290,14 @@
                 <p class="kpi-footnote mono" id="kpi-bat-meta">—</p>
               </article>
 
-              <article class="card kpi-card">
+              <article class="card kpi-card" data-kpi="ram">
                 <div class="kpi-header">
-                  <span class="kpi-label">Arbeitsspeicher (RAM)</span>
+                  <span class="kpi-title-group">
+                    <span class="kpi-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 12 12 17 22 12"></polyline><polyline points="2 17 12 22 22 17"></polyline></svg>
+                    </span>
+                    <span class="kpi-label">RAM</span>
+                  </span>
                   <span class="kpi-badge mono" id="kpi-ram-pct">0%</span>
                 </div>
                 <div class="kpi-value-row">
@@ -288,9 +310,14 @@
                 <p class="kpi-footnote" id="kpi-ram-cache">Cache: — · Swap: —</p>
               </article>
 
-              <article class="card kpi-card">
+              <article class="card kpi-card" data-kpi="network">
                 <div class="kpi-header">
-                  <span class="kpi-label">Netzwerk-Durchsatz</span>
+                  <span class="kpi-title-group">
+                    <span class="kpi-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17V4M7 4l-4 4M7 4l4 4"></path><path d="M17 7v13m0 0-4-4m4 4 4-4"></path></svg>
+                    </span>
+                    <span class="kpi-label">Netzwerk</span>
+                  </span>
                   <span class="kpi-badge mono" id="kpi-net-iface">—</span>
                 </div>
                 <div class="kpi-value-row net-split">
@@ -307,9 +334,14 @@
                 <p class="kpi-footnote" id="kpi-net-total">Gesamt-Traffic: —</p>
               </article>
 
-              <article class="card kpi-card">
+              <article class="card kpi-card" data-kpi="pool">
                 <div class="kpi-header">
-                  <span class="kpi-label">Speicher-Pool &amp; Docker</span>
+                  <span class="kpi-title-group">
+                    <span class="kpi-icon" aria-hidden="true">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5"></path><path d="M3 12a9 3 0 0 0 18 0"></path></svg>
+                    </span>
+                    <span class="kpi-label">Speicher</span>
+                  </span>
                   <span class="kpi-badge status-ok" id="kpi-pool-health">Alle OK</span>
                 </div>
                 <div class="kpi-value-row">
@@ -348,6 +380,7 @@
             </div>
             <div class="chart-wrapper">
               <canvas id="telemetry-canvas"></canvas>
+              <div class="chart-tooltip hidden" id="telemetry-tooltip" aria-hidden="true"></div>
             </div>
             <div class="chart-legend" id="telemetry-legend"></div>
           </article>
