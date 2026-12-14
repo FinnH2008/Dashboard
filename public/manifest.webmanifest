@@ -7,7 +7,7 @@
   "scope": "/",
   "display": "standalone",
   "background_color": "#0f1012",
-  "theme_color": "#0a84ff",
+  "theme_color": "#141518",
   "orientation": "any",
   "categories": ["utilities", "system"],
   "icons": [

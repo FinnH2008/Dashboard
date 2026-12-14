@@ -34,6 +34,19 @@ import {
     automation: 'Automation, Watchdog & Wake-on-LAN',
     settings: 'System- & Design-Einstellungen'
   };
+  const VIEW_TITLES_MOBILE = {
+    overview: 'Übersicht',
+    files: 'Dateien',
+    storage: 'Festplatten',
+    smb: 'Freigaben',
+    host: 'Host & Netz',
+    docker: 'Container',
+    portainer: 'Portainer',
+    appstore: 'App Store',
+    analyzer: 'Analyse',
+    automation: 'Automation',
+    settings: 'Einstellungen'
+  };
   const THEMES = ['studio-dark', 'studio-light', 'oled', 'slate', 'indigo'];
   const THEME_CANVAS_COLORS = {
     'studio-dark': '#141518',
@@ -555,12 +568,18 @@ import {
   }
 
   // ==================== NAVIGATION & MODALS ====================
+  function syncTopbarTitle(viewName = state.activeView) {
+    const titleEl = document.getElementById('active-view-title');
+    if (!titleEl) return;
+    const isMobile = window.innerWidth <= 680;
+    titleEl.textContent = (isMobile ? VIEW_TITLES_MOBILE[viewName] : VIEW_TITLES[viewName]) || VIEW_TITLES[viewName] || 'Systemübersicht';
+  }
+
   function switchView(viewName) {
     state.activeView = viewName;
     state.telemetryHoverX = null;
     state.longtermHoverX = null;
-    const titleEl = document.getElementById('active-view-title');
-    if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || 'Systemübersicht';
+    syncTopbarTitle(viewName);
     document.querySelectorAll('.nav-tab').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
       if (btn.dataset.view === viewName) btn.setAttribute('aria-current', 'page');
@@ -3461,47 +3480,59 @@ import {
       const rows = [];
       if (!isGlobalMode && listing.parentPath !== null) {
         const dropParentAttr = listing.parentPath !== '/' ? `data-drop-dir="${escapeHtml(listing.parentPath)}"` : '';
-        rows.push(`<tr ${dropParentAttr}><td></td><td colspan="5"><button class="file-entry-btn mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</button></td></tr>`);
+        rows.push(`<tr class="is-parent-row" ${dropParentAttr}><td></td><td colspan="5"><button class="file-entry-btn mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</button></td></tr>`);
       }
 
       if (visible.length === 0) {
-        rows.push(`<tr><td colspan="6" class="muted-text">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</td></tr>`);
+        rows.push(`<tr class="is-empty-row"><td colspan="6" class="muted-text">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</td></tr>`);
       } else {
         visible.forEach((item) => {
           const isPreviewable = item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' || item.kind === 'pdf';
           const isText = item.kind === 'text';
           const isArchive = item.kind === 'archive' && (item.name.endsWith('.zip') || item.name.endsWith('.tar.gz') || item.name.endsWith('.tgz') || item.name.endsWith('.tar'));
           const modStr = item.modifiedAt ? new Date(item.modifiedAt).toLocaleString('de-DE') : '—';
+          const shortDate = item.modifiedAt ? formatDateTimeShort(item.modifiedAt) : '';
+          const sizeText = item.isDirectory ? 'Ordner' : formatBytesDecimal(item.sizeBytes);
           const dlUrl = item.isDirectory
             ? `/api/files/zip?path=${encodeURIComponent(item.path)}`
             : `/api/files/raw?path=${encodeURIComponent(item.path)}&download=1`;
           const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
           const showCheckbox = isGlobalMode || listing.currentPath !== '/';
-          const shareBtn = showCheckbox
-            ? `<button class="btn-secondary btn-sm" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Teilen</button>`
-            : '';
 
-          const actionBtns = item.isDirectory
-            ? `<button class="btn-secondary btn-sm" data-open-dir="${escapeHtml(item.path)}">Öffnen</button>
-               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">ZIP laden</a>
-               ${shareBtn}`
-            : `${isPreviewable ? `<button class="btn-secondary btn-sm" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>` : ''}
-               ${isText ? `<button class="btn-secondary btn-sm" data-edit-text="${escapeHtml(item.path)}">Editor</button>` : ''}
-               ${isArchive && canWrite ? `<button class="btn-secondary btn-sm" data-extract-file="${escapeHtml(item.path)}">Entpacken</button>` : ''}
-               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">Download</a>
-               ${shareBtn}`;
+          const primaryBtns = item.isDirectory
+            ? `<button class="btn-secondary btn-sm file-act-primary" data-open-dir="${escapeHtml(item.path)}">Öffnen</button>
+               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">ZIP</a>`
+            : `${isPreviewable ? `<button class="btn-secondary btn-sm file-act-primary" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>` : ''}
+               ${isText ? `<button class="btn-secondary btn-sm file-act-primary" data-edit-text="${escapeHtml(item.path)}">Editor</button>` : ''}
+               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">Laden</a>`;
 
-          const writeBtns = canWrite
-            ? `<button class="btn-secondary btn-sm" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
-               <button class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>
-               <button class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`
+          const secondaryItems = [];
+          if (!item.isDirectory && isPreviewable) {
+            secondaryItems.push(`<button class="btn-secondary btn-sm show-mobile-only" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>`);
+          }
+          if (!item.isDirectory && isText) {
+            secondaryItems.push(`<button class="btn-secondary btn-sm show-mobile-only" data-edit-text="${escapeHtml(item.path)}">Editor</button>`);
+          }
+          if (isArchive && canWrite) {
+            secondaryItems.push(`<button class="btn-secondary btn-sm" data-extract-file="${escapeHtml(item.path)}">Entpacken</button>`);
+          }
+          if (showCheckbox) {
+            secondaryItems.push(`<button class="btn-secondary btn-sm" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Teilen</button>`);
+          }
+          if (canWrite) {
+            secondaryItems.push(`<button class="btn-secondary btn-sm" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>`);
+            secondaryItems.push(`<button class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>`);
+            secondaryItems.push(`<button class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`);
+          }
+          const moreMenu = secondaryItems.length > 0
+            ? `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${secondaryItems.join('')}</div></details>`
             : '';
 
           const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
           const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
 
           rows.push(`
-            <tr ${dragAttr} ${dropAttr}>
+            <tr class="${showCheckbox ? '' : 'no-cb'}" ${dragAttr} ${dropAttr}>
               <td>${showCheckbox ? `<input type="checkbox" class="file-select-cb" data-file-path="${escapeHtml(item.path)}" ${checked} />` : ''}</td>
               <td>
                 <button class="file-entry-btn" ${item.isDirectory ? `data-open-dir="${escapeHtml(item.path)}"` : isText ? `data-edit-text="${escapeHtml(item.path)}"` : `data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}"`}>
@@ -3511,12 +3542,12 @@ import {
                 ${isGlobalMode && item.parentDir ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted);padding-left:24px;">${escapeHtml(item.parentDir)}</div>` : ''}
               </td>
               <td><span class="tag">${escapeHtml(kindLabel(item.kind))}</span></td>
-              <td class="num mono">${item.isDirectory ? '—' : formatBytesDecimal(item.sizeBytes)}</td>
+              <td class="num mono"><span class="file-size-desktop">${item.isDirectory ? '—' : formatBytesDecimal(item.sizeBytes)}</span><span class="file-meta-mobile">${escapeHtml(sizeText)}${shortDate ? ` · ${escapeHtml(shortDate)}` : ''}</span></td>
               <td class="mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(modStr)}</td>
               <td class="num">
                 <div class="table-actions-row">
-                  ${actionBtns}
-                  ${writeBtns}
+                  ${primaryBtns}
+                  ${moreMenu}
                 </div>
               </td>
             </tr>
@@ -3531,9 +3562,9 @@ import {
         const dropParentAttr = listing.parentPath !== '/' ? `data-drop-dir="${escapeHtml(listing.parentPath)}"` : '';
         cards.push(`
           <div class="file-grid-card is-parent" ${dropParentAttr} data-open-dir="${escapeHtml(listing.parentPath)}">
-            <div class="file-grid-top"><span></span><span class="mono" style="font-size:10.5px;color:var(--text-muted);">Zurück</span></div>
-            <div class="file-thumb-box" data-open-dir="${escapeHtml(listing.parentPath)}">${svgIcon('folder')}</div>
-            <div class="file-grid-name mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</div>
+            <span class="file-parent-icon" data-open-dir="${escapeHtml(listing.parentPath)}">${svgIcon('folder')}</span>
+            <span class="file-grid-name mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</span>
+            <span class="mono muted-text" style="margin-left:auto;font-size:11px;">Zurück</span>
           </div>
         `);
       }
@@ -3542,6 +3573,9 @@ import {
         cards.push(`<p class="muted-text" style="grid-column:1/-1;padding:12px;">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</p>`);
       } else {
         visible.forEach((item) => {
+          const isPreviewable = item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' || item.kind === 'pdf';
+          const isText = item.kind === 'text';
+          const isArchive = item.kind === 'archive' && (item.name.endsWith('.zip') || item.name.endsWith('.tar.gz') || item.name.endsWith('.tgz') || item.name.endsWith('.tar'));
           const rawUrl = `/api/files/raw?path=${encodeURIComponent(item.path)}`;
           const thumbUrl = `/api/files/thumb?path=${encodeURIComponent(item.path)}`;
           const dlUrl = item.isDirectory
@@ -3562,6 +3596,28 @@ import {
           const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
           const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
 
+          const gridSecondary = [];
+          if (!item.isDirectory && isPreviewable) {
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>`);
+          }
+          if (!item.isDirectory && isText) {
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-edit-text="${escapeHtml(item.path)}">Editor</button>`);
+          }
+          if (isArchive && canWrite) {
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-extract-file="${escapeHtml(item.path)}">Entpacken</button>`);
+          }
+          if (showCheckbox) {
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Teilen</button>`);
+          }
+          if (canWrite) {
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>`);
+            gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>`);
+            gridSecondary.push(`<button type="button" class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`);
+          }
+          const gridMore = gridSecondary.length > 0
+            ? `<details class="table-action-menu"><summary class="btn-secondary btn-xs" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${gridSecondary.join('')}</div></details>`
+            : '';
+
           cards.push(`
             <div class="file-grid-card" ${dragAttr} ${dropAttr}>
               <div class="file-grid-top">
@@ -3572,9 +3628,7 @@ import {
               <div class="file-grid-name" ${attr} title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
               <div class="file-grid-actions">
                 <a class="btn-secondary btn-xs" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;" title="${item.isDirectory ? 'Als ZIP herunterladen' : 'Herunterladen'}">${item.isDirectory ? 'ZIP' : 'Laden'}</a>
-                ${showCheckbox ? `<button type="button" class="btn-secondary btn-xs" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}" title="Freigabe-Link erstellen">Teilen</button>` : ''}
-                ${canWrite ? `<button type="button" class="btn-secondary btn-xs" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
-                <button type="button" class="btn-danger-ghost btn-xs" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">${svgIcon('trash')}</button>` : ''}
+                ${gridMore}
               </div>
             </div>
           `);
@@ -8056,9 +8110,43 @@ import {
     });
 
     window.addEventListener('resize', () => {
+      syncTopbarTitle();
       drawTelemetryChart();
       if (state.activeView === 'host') drawLongtermChart();
       if (state.activeView === 'storage') drawStorageHistoryChart();
+    });
+
+    document.addEventListener(
+      'toggle',
+      (e) => {
+        const menu = e.target;
+        if (!menu || !menu.matches?.('details.table-action-menu')) return;
+        if (menu.open) {
+          document.querySelectorAll('details.table-action-menu[open]').forEach((other) => {
+            if (other !== menu) other.open = false;
+          });
+          const summary = menu.querySelector('summary');
+          const rect = (summary || menu).getBoundingClientRect();
+          menu.classList.toggle('open-up', rect.bottom > window.innerHeight - 230);
+        } else {
+          menu.classList.remove('open-up');
+        }
+      },
+      true
+    );
+
+    document.addEventListener('click', (e) => {
+      const actionBtn = e.target.closest('details.table-action-menu .table-action-popover button, details.table-action-menu .table-action-popover a');
+      if (actionBtn) {
+        const ownerMenu = actionBtn.closest('details.table-action-menu');
+        if (ownerMenu) setTimeout(() => { ownerMenu.open = false; }, 0);
+        return;
+      }
+      if (!e.target.closest('details.table-action-menu')) {
+        document.querySelectorAll('details.table-action-menu[open]').forEach((openMenu) => {
+          openMenu.open = false;
+        });
+      }
     });
 
     document.getElementById('btn-quick-speedtest')?.addEventListener('click', () => {
@@ -9318,6 +9406,7 @@ import {
     initDriveTesterEvents();
     bindEvents();
     initOverviewInteractions();
+    syncTopbarTitle(state.activeView);
     localStorage.removeItem('hs_mode');
     const urlView = new URLSearchParams(window.location.search).get('view');
     if (urlView && VIEW_TITLES[urlView]) {

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Heimserver OS — Medien, Festplatten, Docker &amp; Smart-Features</title>
   <meta name="description" content="Aufgeräumtes Homeserver-Dashboard für Linux: Medien, Festplatten, Dateimanager mit Papierkorb, Docker &amp; Portainer, Host-Monitor, Push-Alarme &amp; Smart-Features." />
-  <meta name="theme-color" id="meta-theme-color" content="#0a84ff" />
+  <meta name="theme-color" id="meta-theme-color" content="#141518" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Homeserver" />
@@ -506,36 +506,44 @@
             <div class="files-sidebar-title">Laufwerke &amp; Ordner</div>
             <div id="files-roots-list" class="files-roots-list"></div>
             <div class="divider"></div>
-            <button class="file-root-btn" id="btn-files-trash">
-              <span data-icon="trash">Papierkorb</span>
-              <span class="tag mono" id="trash-count-badge">0</span>
-            </button>
-            <button class="file-root-btn" id="btn-files-shares">
-              <span data-icon="link">Freigabe-Links</span>
-              <span class="tag mono" id="shares-count-badge">0</span>
-            </button>
+            <div class="files-sidebar-shortcuts">
+              <button class="file-root-btn" id="btn-files-trash">
+                <span data-icon="trash">Papierkorb</span>
+                <span class="tag mono" id="trash-count-badge">0</span>
+              </button>
+              <button class="file-root-btn" id="btn-files-shares">
+                <span data-icon="link">Freigabe-Links</span>
+                <span class="tag mono" id="shares-count-badge">0</span>
+              </button>
+            </div>
           </aside>
 
           <article class="card panel-card files-main" id="files-dropzone">
             <div class="files-toolbar">
-              <div class="breadcrumbs mono" id="files-breadcrumbs"></div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <div class="files-crumb-row">
+                <div class="breadcrumbs mono" id="files-breadcrumbs"></div>
                 <span class="tag mono hidden" id="files-count-info">0 Einträge</span>
-                <div class="segmented-sm" role="group" aria-label="Suchbereich">
-                  <button type="button" class="seg-btn active" data-files-search-scope="folder" id="btn-search-scope-folder">Ordner</button>
-                  <button type="button" class="seg-btn" data-files-search-scope="global" id="btn-search-scope-global">Alle Laufwerke</button>
+              </div>
+              <div class="files-toolbar-controls">
+                <div class="files-search-row">
+                  <input type="search" class="input-sm" id="files-search" placeholder="In Ordner filtern…" />
+                  <button class="btn-secondary btn-sm" id="btn-files-refresh" title="Ordner aktualisieren">Aktualisieren</button>
                 </div>
-                <select class="input-sm" id="files-sort-select" aria-label="Sortierung">
-                  <option value="name:asc">Name (A–Z)</option>
-                  <option value="name:desc">Name (Z–A)</option>
-                  <option value="size:desc">Größe (absteigend)</option>
-                  <option value="size:asc">Größe (aufsteigend)</option>
-                  <option value="modified:desc">Neueste zuerst</option>
-                  <option value="modified:asc">Älteste zuerst</option>
-                  <option value="kind:asc">Typ (A–Z)</option>
-                </select>
-                <input type="search" class="input-sm" id="files-search" placeholder="In Ordner filtern…" />
-                <button class="btn-secondary btn-sm" id="btn-files-refresh">Aktualisieren</button>
+                <div class="files-filter-row">
+                  <div class="segmented-sm" role="group" aria-label="Suchbereich">
+                    <button type="button" class="seg-btn active" data-files-search-scope="folder" id="btn-search-scope-folder">Ordner</button>
+                    <button type="button" class="seg-btn" data-files-search-scope="global" id="btn-search-scope-global">Alle</button>
+                  </div>
+                  <select class="input-sm" id="files-sort-select" aria-label="Sortierung">
+                    <option value="name:asc">Name (A–Z)</option>
+                    <option value="name:desc">Name (Z–A)</option>
+                    <option value="size:desc">Größe (absteigend)</option>
+                    <option value="size:asc">Größe (aufsteigend)</option>
+                    <option value="modified:desc">Neueste zuerst</option>
+                    <option value="modified:asc">Älteste zuerst</option>
+                    <option value="kind:asc">Typ (A–Z)</option>
+                  </select>
+                </div>
               </div>
             </div>
 
