@@ -370,12 +370,16 @@
                   <button class="seg-btn" data-chart-range="900">15 Min</button>
                   <button class="seg-btn" data-chart-range="86400">24 Std</button>
                   <button class="seg-btn" data-chart-range="604800">7 Tage</button>
+                  <button class="seg-btn" data-chart-range="2592000">30 Tage</button>
+                  <button class="seg-btn" data-chart-range="7776000">90 Tage</button>
                 </div>
                 <div class="segmented-sm" role="group" aria-label="Metrik">
                   <button class="seg-btn active" data-chart="compute" id="chart-mode-compute">CPU &amp; RAM</button>
+                  <button class="seg-btn" data-chart="power" id="chart-mode-power">Strom &amp; Temp</button>
                   <button class="seg-btn" data-chart="network" id="chart-mode-network">Netzwerk</button>
                   <button class="seg-btn" data-chart="diskio" id="chart-mode-diskio">Festplatten I/O</button>
                 </div>
+                <button type="button" class="btn-secondary btn-sm" id="btn-open-longterm">Tabellen ↗</button>
               </div>
             </div>
             <div class="chart-wrapper">
@@ -516,10 +520,20 @@
             <div class="files-toolbar">
               <div class="breadcrumbs mono" id="files-breadcrumbs"></div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <span class="tag mono hidden" id="files-count-info">0 Einträge</span>
                 <div class="segmented-sm" role="group" aria-label="Suchbereich">
                   <button type="button" class="seg-btn active" data-files-search-scope="folder" id="btn-search-scope-folder">Ordner</button>
                   <button type="button" class="seg-btn" data-files-search-scope="global" id="btn-search-scope-global">Alle Laufwerke</button>
                 </div>
+                <select class="input-sm" id="files-sort-select" aria-label="Sortierung">
+                  <option value="name:asc">Name (A–Z)</option>
+                  <option value="name:desc">Name (Z–A)</option>
+                  <option value="size:desc">Größe (absteigend)</option>
+                  <option value="size:asc">Größe (aufsteigend)</option>
+                  <option value="modified:desc">Neueste zuerst</option>
+                  <option value="modified:asc">Älteste zuerst</option>
+                  <option value="kind:asc">Typ (A–Z)</option>
+                </select>
                 <input type="search" class="input-sm" id="files-search" placeholder="In Ordner filtern…" />
                 <button class="btn-secondary btn-sm" id="btn-files-refresh">Aktualisieren</button>
               </div>
@@ -573,10 +587,10 @@
                 <thead>
                   <tr>
                     <th style="width:32px;"><input type="checkbox" id="files-select-all" aria-label="Alle auswählen" /></th>
-                    <th>Name</th>
-                    <th>Typ</th>
-                    <th class="num">Größe</th>
-                    <th>Geändert</th>
+                    <th><button type="button" class="files-sort-btn active" data-files-sort="name">Name</button></th>
+                    <th><button type="button" class="files-sort-btn" data-files-sort="kind">Typ</button></th>
+                    <th class="num"><button type="button" class="files-sort-btn" data-files-sort="size">Größe</button></th>
+                    <th><button type="button" class="files-sort-btn" data-files-sort="modified">Geändert</button></th>
                     <th class="num">Aktionen</th>
                   </tr>
                 </thead>
@@ -604,6 +618,15 @@
 
             <!-- Grid Container -->
             <div class="files-grid-view hidden" id="files-grid-container"></div>
+
+            <!-- Chunked Load More Bar -->
+            <div class="files-load-more hidden" id="files-load-more">
+              <span class="mono muted-text" id="files-load-more-text"></span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-secondary btn-sm" id="btn-files-load-more">Mehr laden (+100)</button>
+                <button type="button" class="btn-secondary btn-sm" id="btn-files-load-all">Alle anzeigen</button>
+              </div>
+            </div>
           </article>
         </div>
       </section>
@@ -836,16 +859,21 @@
           <div class="panel-header">
             <div>
               <h2>Belegungs-Verlauf pro Festplatte (mit Timestamp)</h2>
-              <p class="panel-subtitle" id="storage-history-meta">Automatische Speicherung alle 15 Min. &amp; bei Änderungen</p>
+              <p class="panel-subtitle" id="storage-history-meta">Automatische Speicherung alle 15 Min. &amp; bei Änderungen (bis zu 30 Tage)</p>
             </div>
             <button type="button" class="btn-secondary btn-sm" id="btn-storage-snapshot">Snapshot jetzt speichern</button>
           </div>
-          <div class="table-wrap">
+          <div class="storage-growth-strip" id="storage-growth-strip"></div>
+          <div class="chart-wrapper" style="height:150px;">
+            <canvas id="storage-history-canvas"></canvas>
+          </div>
+          <div class="table-wrap" style="max-height:420px;overflow:auto;">
             <table class="data-table">
               <thead>
                 <tr>
                   <th>Zeitstempel</th>
                   <th class="num">Gesamt belegt</th>
+                  <th class="num">Veränderung</th>
                   <th>Belegung pro Laufwerk</th>
                 </tr>
               </thead>
@@ -930,6 +958,7 @@
 
         <div class="view-subtabs" role="tablist" data-subtab-bar="host">
           <button type="button" class="view-subtab active" data-subtab-group="host" data-subtab-target="live">Live &amp; Prozesse</button>
+          <button type="button" class="view-subtab" data-subtab-group="host" data-subtab-target="longterm">Langzeit &amp; Tabellen</button>
           <button type="button" class="view-subtab" data-subtab-group="host" data-subtab-target="network">Netzwerk, Ports &amp; SSL</button>
           <button type="button" class="view-subtab" data-subtab-group="host" data-subtab-target="security">Sicherheit (SSH &amp; Fail2ban)</button>
         </div>
@@ -1184,6 +1213,63 @@
           </div>
 
           <div class="speedtest-history" id="speedtest-history"></div>
+        </article>
+
+        <!-- Langzeit-Telemetrie & Verlaufs-Tabellen -->
+        <article class="card panel-card subtab-panel" data-subtab-group="host" data-subtab-panel="longterm" id="host-longterm-card">
+          <div class="panel-header">
+            <div>
+              <h2>Langzeit-Telemetrie &amp; Verlaufs-Tabellen</h2>
+              <p class="panel-subtitle" id="longterm-subtitle">Stunden- &amp; Tages-Aggregate für CPU, RAM, Temperatur, Strom, Netzwerk &amp; Festplatten</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <div class="segmented-sm" role="group" aria-label="Langzeit-Zeitraum">
+                <button type="button" class="seg-btn active" data-longterm-range="86400">24 Std</button>
+                <button type="button" class="seg-btn" data-longterm-range="604800">7 Tage</button>
+                <button type="button" class="seg-btn" data-longterm-range="2592000">30 Tage</button>
+                <button type="button" class="seg-btn" data-longterm-range="7776000">90 Tage</button>
+                <button type="button" class="seg-btn" data-longterm-range="31536000">1 Jahr</button>
+              </div>
+              <button type="button" class="btn-secondary btn-sm" id="btn-longterm-refresh">Aktualisieren</button>
+              <button type="button" class="btn-secondary btn-sm" id="btn-longterm-csv">CSV-Export</button>
+            </div>
+          </div>
+
+          <div class="longterm-kpi-grid" id="longterm-kpi-grid"></div>
+
+          <div class="panel-header" style="margin-top:4px;">
+            <div class="segmented-sm" role="group" aria-label="Langzeit-Metrik">
+              <button type="button" class="seg-btn active" data-longterm-metric="compute">CPU &amp; RAM</button>
+              <button type="button" class="seg-btn" data-longterm-metric="power">Strom &amp; Temp</button>
+              <button type="button" class="seg-btn" data-longterm-metric="network">Netzwerk</button>
+              <button type="button" class="seg-btn" data-longterm-metric="diskio">Festplatten I/O</button>
+              <button type="button" class="seg-btn" data-longterm-metric="storage">Speicher &amp; Akku</button>
+            </div>
+          </div>
+
+          <div class="chart-wrapper">
+            <canvas id="longterm-canvas"></canvas>
+            <div class="chart-tooltip hidden" id="longterm-tooltip" aria-hidden="true"></div>
+          </div>
+          <div class="chart-legend" id="longterm-legend"></div>
+
+          <div class="table-wrap" style="max-height:480px;overflow:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th><button type="button" class="tm-sort-btn" data-lt-sort="bucketTs">Zeitraum</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="cpuAvg">CPU Ø / Max</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="ramAvg">RAM Ø / Max</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="tempMax">Temp Max</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="powerAvgW">Strom Ø / kWh</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="netRxGB">Netzwerk (↓ / ↑)</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="diskReadGB">Disk I/O (R / W)</button></th>
+                  <th class="num"><button type="button" class="tm-sort-btn" data-lt-sort="diskUsedPct">Speicher / Akku</button></th>
+                </tr>
+              </thead>
+              <tbody id="longterm-stats-tbody"></tbody>
+            </table>
+          </div>
         </article>
       </section>
 

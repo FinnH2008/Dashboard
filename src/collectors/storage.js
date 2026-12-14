@@ -655,7 +655,7 @@ async function collectStorageMetrics(customLabels = {}) {
 }
 
 const STORAGE_HISTORY_INTERVAL_MS = 15 * 60 * 1000;
-const MAX_STORAGE_HISTORY = 360;
+const MAX_STORAGE_HISTORY = 2880;
 let lastStorageHistoryWriteTs = 0;
 
 function getStorageHistoryFile() {
@@ -726,13 +726,70 @@ function recordStorageHistory(storageData, force = false) {
   return entry;
 }
 
-function getStorageHistory(limit = 60) {
+function findHistoryBaseline(history, cutoffTs) {
+  let candidate = null;
+  for (let i = 0; i < history.length; i += 1) {
+    const t = new Date(history[i]?.ts || 0).getTime();
+    if (!Number.isFinite(t)) continue;
+    candidate = history[i];
+    if (t <= cutoffTs) break;
+  }
+  return candidate;
+}
+
+function getStorageHistory(limit = 100) {
   const history = readStorageHistoryRaw();
-  const max = Math.max(1, Math.min(MAX_STORAGE_HISTORY, Number(limit) || 60));
+  const max = Math.max(1, Math.min(MAX_STORAGE_HISTORY, Number(limit) || 100));
+  const sliced = history.slice(0, max).map((entry, idx) => {
+    const prevOlder = history[idx + 1] || null;
+    const deltaUsedBytes = prevOlder ? (Number(entry.usedBytes) || 0) - (Number(prevOlder.usedBytes) || 0) : 0;
+    return {
+      ...entry,
+      deltaUsedBytes
+    };
+  });
+
+  const latest = history[0] || null;
+  let summary = null;
+  if (latest) {
+    const latestTs = new Date(latest.ts || Date.now()).getTime();
+    const latestUsed = Number(latest.usedBytes) || 0;
+    const latestTotal = Number(latest.totalBytes) || 0;
+    const latestPct = Number(latest.usedPercent) || 0;
+
+    const base24h = findHistoryBaseline(history, latestTs - 24 * 3600 * 1000);
+    const base7d = findHistoryBaseline(history, latestTs - 7 * 24 * 3600 * 1000);
+    const oldest = history[history.length - 1] || latest;
+    const oldestTs = new Date(oldest.ts || latestTs).getTime();
+    const spanDays = Math.max(0, (latestTs - oldestTs) / (24 * 3600 * 1000));
+    const avgDailyGrowthBytes = spanDays >= 0.25 ? Math.round((latestUsed - (Number(oldest.usedBytes) || 0)) / spanDays) : null;
+
+    let estimatedDaysTo95Pct = null;
+    if (avgDailyGrowthBytes !== null && avgDailyGrowthBytes > 1024 * 1024 && latestTotal > 0) {
+      const target95 = latestTotal * 0.95;
+      if (latestUsed < target95) {
+        estimatedDaysTo95Pct = Math.max(1, Math.round((target95 - latestUsed) / avgDailyGrowthBytes));
+      } else {
+        estimatedDaysTo95Pct = 0;
+      }
+    }
+
+    summary = {
+      latestUsedBytes: latestUsed,
+      latestTotalBytes: latestTotal,
+      latestUsedPercent: latestPct,
+      delta24hBytes: base24h ? latestUsed - (Number(base24h.usedBytes) || 0) : null,
+      delta7dBytes: base7d ? latestUsed - (Number(base7d.usedBytes) || 0) : null,
+      avgDailyGrowthBytes,
+      estimatedDaysTo95Pct
+    };
+  }
+
   return {
     lastRecordedAt: history[0]?.ts || null,
     count: history.length,
-    entries: history.slice(0, max)
+    entries: sliced,
+    summary
   };
 }
 

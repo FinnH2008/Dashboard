@@ -126,7 +126,27 @@ import {
     telemetryPlot: null,
     mediaHoverCat: null,
     donutAnimKey: '',
-    donutAnimRaf: null
+    donutAnimRaf: null,
+    // Long-term telemetry & charts
+    longHistory: [],
+    longHistoryRangeSec: 0,
+    longtermRangeSec: 86400,
+    longtermMetric: 'compute',
+    longtermData: null,
+    longtermHistory: [],
+    longtermSortBy: 'bucketTs',
+    longtermSortDir: 'desc',
+    longtermHoverX: null,
+    // File Explorer performance & sorting
+    filesRenderLimit: 100,
+    filesSortBy: 'name',
+    filesSortDir: 'asc',
+    filesLoadSeq: 0,
+    filesLocalSearchTimer: null,
+    filesFilteredCache: [],
+    // Storage history & Docker table defer
+    storageHistoryData: null,
+    dockerTableUpdatePending: false
   };
 
   // ==================== HELPERS ====================
@@ -511,6 +531,11 @@ import {
     try {
       localStorage.setItem(`hs_subtab_${group}`, target);
     } catch {}
+    if (group === 'host' && target === 'longterm' && state.activeView === 'host') {
+      loadLongtermTelemetry();
+    } else if (group === 'storage' && target === 'history' && state.activeView === 'storage') {
+      requestAnimationFrame(() => drawStorageHistoryChart());
+    }
   }
 
   function initSubTabs() {
@@ -532,6 +557,8 @@ import {
   // ==================== NAVIGATION & MODALS ====================
   function switchView(viewName) {
     state.activeView = viewName;
+    state.telemetryHoverX = null;
+    state.longtermHoverX = null;
     const titleEl = document.getElementById('active-view-title');
     if (titleEl) titleEl.textContent = VIEW_TITLES[viewName] || 'Systemübersicht';
     document.querySelectorAll('.nav-tab').forEach((btn) => {
@@ -555,6 +582,9 @@ import {
     document.querySelectorAll('.view-section').forEach((sec) => {
       sec.classList.toggle('active', sec.id === `view-${viewName}`);
     });
+    if (state.snapshot) {
+      renderActiveView(viewName, state.snapshot);
+    }
     if (viewName !== 'host') { stopHostPolling(); stopTaskManagerPolling(); }
     if (viewName === 'overview') {
       requestAnimationFrame(() => {
@@ -575,6 +605,9 @@ import {
       loadHostStatus();
       loadTaskManagerProcesses();
       startTaskManagerPolling();
+      if (document.getElementById('host-longterm-card')?.classList.contains('active')) {
+        loadLongtermTelemetry();
+      }
       stopHostPolling();
       state.hostPollTimer = setInterval(() => {
         if (!state.paused && state.activeView === 'host') {
@@ -658,7 +691,10 @@ import {
       const loaded = Array.isArray(data.points) ? data.points : [];
       if (rSec > 900) {
         state.longHistory = loaded;
-        drawTelemetryChart();
+        state.longHistoryRangeSec = rSec;
+        if (state.activeView === 'overview') {
+          drawTelemetryChart();
+        }
         return;
       }
       if (loaded.length > 0) {
@@ -673,8 +709,10 @@ import {
         }
         state.history = dedup.slice(-MAX_HISTORY);
         state.historyLoaded = true;
-        drawTelemetryChart();
-        renderNetActivityBars();
+        if (state.activeView === 'overview') {
+          drawTelemetryChart();
+          renderNetActivityBars();
+        }
       }
     } catch {
       // ignore transient error
@@ -752,6 +790,9 @@ import {
 
     // Load persisted timestamped history + instant snapshot immediately
     loadTelemetryHistory();
+    if (state.chartRangeSec > 900) {
+      loadTelemetryHistory(state.chartRangeSec);
+    }
     fetchSnapshotOnce();
 
     const es = new EventSource(`/api/stream`);
@@ -788,6 +829,16 @@ import {
 
   // Reine Icon-Buttons ohne Text bekommen ihren Namen aus title bzw. dem zugehörigen Kontext.
   function labelIconButtons(root = document) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    if (root instanceof Element && (root.matches('button:not([aria-label])') || root.matches('a.btn-secondary:not([aria-label])'))) {
+      if (root.textContent.trim().length === 0) {
+        const name = root.getAttribute('title') || root.dataset.fileName || root.dataset.cname || '';
+        if (name) {
+          const prefix = root.hasAttribute('data-delete-file') ? 'In den Papierkorb: ' : '';
+          root.setAttribute('aria-label', prefix + name);
+        }
+      }
+    }
     root.querySelectorAll('button:not([aria-label]), a.btn-secondary:not([aria-label])').forEach((el) => {
       if (el.textContent.trim().length > 0) return;
       const name = el.getAttribute('title') || el.dataset.fileName || el.dataset.cname || '';
@@ -799,11 +850,24 @@ import {
   }
 
   let a11yTimer = null;
-  new MutationObserver(() => {
+  const pendingA11yNodes = new Set();
+  new MutationObserver((records) => {
+    for (const r of records) {
+      for (const node of r.addedNodes) {
+        if (node instanceof Element) pendingA11yNodes.add(node);
+      }
+    }
+    if (pendingA11yNodes.size === 0) return;
     clearTimeout(a11yTimer);
-    a11yTimer = setTimeout(() => labelIconButtons(), 150);
+    a11yTimer = setTimeout(() => {
+      const nodes = [...pendingA11yNodes];
+      pendingA11yNodes.clear();
+      for (const n of nodes) {
+        if (document.contains(n)) labelIconButtons(n);
+      }
+    }, 200);
   }).observe(document.body, { childList: true, subtree: true });
-  labelIconButtons();
+  labelIconButtons(document);
   document.querySelectorAll('.nav-tab.active, .mobile-nav-btn.active').forEach((el) => el.setAttribute('aria-current', 'page'));
 
   // Hintergrund-Tab: Stream und Polling beenden, beim Zurückkehren neu verbinden.
@@ -858,14 +922,22 @@ import {
     updateLiveIndicator();
 
     const ts = data.meta?.generatedAt ? new Date(data.meta.generatedAt).getTime() : Date.now();
+    const rawTemp = data.system?.cpu?.temperatureCelsius;
+    const rawPower = data.system?.power?.watts;
+    const rawBat = data.system?.battery?.capacityPercent;
+    const rawDiskPct = data.storage?.totals?.usedPercent;
     const pointNow = {
       ts: Number.isFinite(ts) ? ts : Date.now(),
       cpu: Number(data.system?.cpu?.usagePercent) || 0,
       ram: Number(data.system?.memory?.usedPercent) || 0,
+      cpuTemp: rawTemp !== null && rawTemp !== undefined && Number.isFinite(Number(rawTemp)) ? Number(rawTemp) : null,
       netRxMB: (Number(data.system?.network?.rxBytesPerSec) || 0) / (1024 * 1024),
       netTxMB: (Number(data.system?.network?.txBytesPerSec) || 0) / (1024 * 1024),
       diskReadMB: (Number(data.storage?.totals?.readBytesPerSec) || 0) / (1024 * 1024),
-      diskWriteMB: (Number(data.storage?.totals?.writeBytesPerSec) || 0) / (1024 * 1024)
+      diskWriteMB: (Number(data.storage?.totals?.writeBytesPerSec) || 0) / (1024 * 1024),
+      powerWatts: rawPower !== null && rawPower !== undefined && Number.isFinite(Number(rawPower)) ? Number(rawPower) : null,
+      batteryPct: rawBat !== null && rawBat !== undefined && Number.isFinite(Number(rawBat)) ? Number(rawBat) : null,
+      diskUsedPct: rawDiskPct !== null && rawDiskPct !== undefined && Number.isFinite(Number(rawDiskPct)) ? Number(rawDiskPct) : null
     };
 
     const prev = state.history[state.history.length - 1];
@@ -1143,27 +1215,38 @@ import {
   }
 
   // ==================== RENDERING ====================
+  function renderActiveView(viewName, data) {
+    if (!data) return;
+    if (viewName === 'overview') {
+      renderKpis(data);
+      renderHealthScore(data);
+      drawTelemetryChart();
+      renderMediaOverview(data);
+      renderDisksGrid('overview-disks-grid', data.storage);
+      renderServices(data);
+      renderDockerTables(data.docker);
+    } else if (viewName === 'storage') {
+      renderDisksGrid('storage-disks-grid', data.storage, true);
+      renderUnmountedDisks(data.storage);
+      renderStoragePoolBar(data.storage);
+    } else if (viewName === 'docker') {
+      renderDockerTables(data.docker);
+    } else if (viewName === 'portainer') {
+      renderPortainerBridge(data);
+    } else if (viewName === 'appstore' && state.appCatalog.length > 0) {
+      renderAppCatalog();
+    } else if (viewName === 'settings') {
+      renderSettingsView(data);
+    }
+  }
+
   function renderAll() {
     const data = state.snapshot;
     if (!data) return;
 
     renderTopbar(data);
     renderAlertsBadge(data);
-    renderKpis(data);
-    renderHealthScore(data);
-    drawTelemetryChart();
-    renderMediaOverview(data);
-    renderDisksGrid('overview-disks-grid', data.storage);
-    renderDisksGrid('storage-disks-grid', data.storage, true);
-    renderUnmountedDisks(data.storage);
-    renderStoragePoolBar(data.storage);
-    renderServices(data);
-    renderPortainerBridge(data);
-    renderDockerTables(data.docker);
-    if (state.activeView === 'appstore' && state.appCatalog.length > 0) {
-      renderAppCatalog();
-    }
-    renderSettingsView(data);
+    renderActiveView(state.activeView, data);
   }
 
   function renderTopbar(data) {
@@ -1309,8 +1392,34 @@ import {
     }
   }
 
-  function drawTelemetryChart() {
-    const canvas = document.getElementById('telemetry-canvas');
+  function formatRangeLabel(rangeSec) {
+    const r = Number(rangeSec) || 60;
+    if (r >= 31536000) return '1 Jahr';
+    if (r >= 2592000) return `${Math.round(r / 86400)} Tage`;
+    if (r >= 86400) return r === 86400 ? '24 Std.' : `${Math.round(r / 86400)} Tage`;
+    if (r >= 3600) return `${Math.round(r / 3600)} Std.`;
+    return `${Math.max(1, Math.round(r / 60))} Min.`;
+  }
+
+  function lastNonNull(arr) {
+    for (let i = arr.length - 1; i >= 0; i -= 1) {
+      if (arr[i] !== null && arr[i] !== undefined && Number.isFinite(arr[i])) return arr[i];
+    }
+    return null;
+  }
+
+  function drawDualSeriesTimeChart({
+    canvasId,
+    tooltipId,
+    points,
+    rangeSec,
+    metricMode,
+    hoverX,
+    subElId,
+    legendElId,
+    subPrefix = 'Gespeichert'
+  }) {
+    const canvas = document.getElementById(canvasId);
     if (!canvas) return;
     const rect = canvas.parentElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
@@ -1335,13 +1444,14 @@ import {
     const blue = getCssVar('--accent-blue');
     const emerald = getCssVar('--accent-emerald');
     const amber = getCssVar('--accent-amber');
+    const red = getCssVar('--accent-red');
 
-    const rangeSec = Number(state.chartRangeSec) || 60;
-    const rangeMs = rangeSec * 1000;
-    const lastHistoryPoint = state.history.length > 0 ? state.history[state.history.length - 1] : null;
+    const safeRangeSec = Number(rangeSec) || 60;
+    const rangeMs = safeRangeSec * 1000;
+    const lastHistoryPoint = points.length > 0 ? points[points.length - 1] : null;
     const endTs = lastHistoryPoint && Number.isFinite(lastHistoryPoint.ts) ? lastHistoryPoint.ts : Date.now();
     const startTs = endTs - rangeMs;
-    const visiblePoints = state.history.filter(
+    const visiblePoints = points.filter(
       (p) => p && Number.isFinite(p.ts) && p.ts >= startTs && p.ts <= endTs
     );
 
@@ -1351,47 +1461,77 @@ import {
     let labelB = '';
     let colorA = blue;
     let colorB = emerald;
-    let unit = '%';
+    let unitAxis = '%';
     let maxY = 100;
+    let fmtA = (v) => (v === null ? '—' : `${v.toFixed(1)}%`);
+    let fmtB = fmtA;
 
-    if (state.chartMode === 'compute') {
+    if (metricMode === 'compute') {
       seriesA = visiblePoints.map((p) => Number(p.cpu) || 0);
       seriesB = visiblePoints.map((p) => Number(p.ram) || 0);
       labelA = 'CPU-Auslastung';
       labelB = 'RAM-Belegung';
       colorA = blue;
       colorB = emerald;
-      unit = '%';
+      unitAxis = '%';
       maxY = 100;
+    } else if (metricMode === 'power') {
+      seriesA = visiblePoints.map((p) => (p.powerWatts !== null && p.powerWatts !== undefined ? Number(p.powerWatts) : null));
+      seriesB = visiblePoints.map((p) => (p.cpuTemp !== null && p.cpuTemp !== undefined ? Number(p.cpuTemp) : null));
+      labelA = 'Leistung (W)';
+      labelB = 'CPU-Temp (°C)';
+      colorA = amber;
+      colorB = red;
+      unitAxis = 'W / °C';
+      const vals = [...seriesA, ...seriesB].filter((v) => v !== null && Number.isFinite(v));
+      const peak = vals.length > 0 ? Math.max(...vals) : 50;
+      maxY = Math.max(50, Math.ceil((peak * 1.2) / 10) * 10);
+      fmtA = (v) => (v === null ? '—' : `${v.toFixed(1)} W`);
+      fmtB = (v) => (v === null ? '—' : `${v.toFixed(1)} °C`);
+    } else if (metricMode === 'storage') {
+      seriesA = visiblePoints.map((p) => (p.diskUsedPct !== null && p.diskUsedPct !== undefined ? Number(p.diskUsedPct) : null));
+      seriesB = visiblePoints.map((p) => (p.batteryPct !== null && p.batteryPct !== undefined ? Number(p.batteryPct) : null));
+      labelA = 'Speicher belegt';
+      labelB = 'Akku-Stand';
+      colorA = amber;
+      colorB = emerald;
+      unitAxis = '%';
+      maxY = 100;
+      fmtA = (v) => (v === null ? '—' : `${v.toFixed(1)}%`);
+      fmtB = (v) => (v === null ? '—' : `${Math.round(v)}%`);
     } else {
-      const rawA = state.chartMode === 'network'
+      const rawA = metricMode === 'network'
         ? visiblePoints.map((p) => Number(p.netRxMB) || 0)
         : visiblePoints.map((p) => Number(p.diskReadMB) || 0);
-      const rawB = state.chartMode === 'network'
+      const rawB = metricMode === 'network'
         ? visiblePoints.map((p) => Number(p.netTxMB) || 0)
         : visiblePoints.map((p) => Number(p.diskWriteMB) || 0);
 
-      labelA = state.chartMode === 'network' ? 'Empfangen (↓)' : 'Festplatten Lesen';
-      labelB = state.chartMode === 'network' ? 'Senden (↑)' : 'Festplatten Schreiben';
-      colorA = state.chartMode === 'network' ? blue : emerald;
+      labelA = metricMode === 'network' ? 'Empfangen (↓)' : 'Festplatten Lesen';
+      labelB = metricMode === 'network' ? 'Senden (↑)' : 'Festplatten Schreiben';
+      colorA = metricMode === 'network' ? blue : emerald;
       colorB = amber;
 
       const peakMB = Math.max(...rawA, ...rawB, 0);
       if (peakMB < 0.9) {
         seriesA = rawA.map((v) => v * 1024);
         seriesB = rawB.map((v) => v * 1024);
-        unit = 'KB/s';
+        unitAxis = 'KB/s';
         const peakKB = peakMB * 1024 * 1.25;
         if (peakKB <= 100) maxY = 100;
         else if (peakKB <= 200) maxY = 200;
         else if (peakKB <= 400) maxY = 400;
         else if (peakKB <= 800) maxY = 800;
         else maxY = 1000;
+        fmtA = (v) => (v === null ? '—' : `${v >= 100 ? Math.round(v) : v.toFixed(1)} KB/s`);
+        fmtB = fmtA;
       } else {
         seriesA = rawA;
         seriesB = rawB;
-        unit = 'MB/s';
+        unitAxis = 'MB/s';
         maxY = Math.max(4, Math.ceil((peakMB * 1.25) / 4) * 4);
+        fmtA = (v) => (v === null ? '—' : `${v.toFixed(1)} MB/s`);
+        fmtB = fmtA;
       }
     }
 
@@ -1413,16 +1553,16 @@ import {
       ctx.fillText(`${val}`, pad.left - 7, y);
     }
 
-    const fmtAxisTs = (ts) => (rangeSec > 900 ? formatDateTimeShort(ts) : formatTimeShort(ts));
+    const fmtAxisTs = (ts) => (safeRangeSec > 900 ? formatDateTimeShort(ts) : formatTimeShort(ts));
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillText(fmtAxisTs(startTs), pad.left, h - 16);
-    if (plotW >= 240) {
+    if (plotW >= 420) {
       ctx.textAlign = 'center';
       ctx.fillText(fmtAxisTs(startTs + rangeMs / 2), pad.left + plotW / 2, h - 16);
     }
     ctx.textAlign = 'right';
-    ctx.fillText(`${fmtAxisTs(endTs)} (${unit})`, w - pad.right, h - 16);
+    ctx.fillText(`${fmtAxisTs(endTs)} (${unitAxis})`, w - pad.right, h - 16);
 
     function pointX(ts) {
       const ratio = rangeMs > 0 ? (ts - startTs) / rangeMs : 1;
@@ -1455,94 +1595,87 @@ import {
     function drawSeries(values, color, fillAlpha) {
       if (values.length === 0) return;
 
-      if (values.length === 1) {
-        drawLiveBeacon(pointX(visiblePoints[0].ts), pointY(values[0]), color);
-        return;
-      }
-
-      const pts = values.map((v, idx) => ({
-        x: pointX(visiblePoints[idx].ts),
-        y: pointY(v)
-      }));
-      const firstX = pts[0].x;
-      const lastX = pts[pts.length - 1].x;
-      const lastY = pts[pts.length - 1].y;
-
-      ctx.beginPath();
-      ctx.moveTo(pts[0].x, pts[0].y);
-      if (pts.length === 2) {
-        ctx.lineTo(pts[1].x, pts[1].y);
-      } else {
-        for (let i = 1; i < pts.length - 1; i += 1) {
-          const mx = (pts[i].x + pts[i + 1].x) / 2;
-          const my = (pts[i].y + pts[i + 1].y) / 2;
-          ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+      // Split into contiguous non-null runs
+      const runs = [];
+      let curRun = [];
+      for (let i = 0; i < values.length; i += 1) {
+        const v = values[i];
+        if (v !== null && v !== undefined && Number.isFinite(v)) {
+          curRun.push({ x: pointX(visiblePoints[i].ts), y: pointY(v) });
+        } else if (curRun.length > 0) {
+          runs.push(curRun);
+          curRun = [];
         }
-        ctx.lineTo(lastX, lastY);
       }
+      if (curRun.length > 0) runs.push(curRun);
+      if (runs.length === 0) return;
 
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.stroke();
+      let finalBeacon = null;
+      runs.forEach((pts) => {
+        if (pts.length === 1) {
+          finalBeacon = pts[0];
+          ctx.beginPath();
+          ctx.arc(pts[0].x, pts[0].y, 3, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          return;
+        }
+        const firstX = pts[0].x;
+        const lastX = pts[pts.length - 1].x;
+        const lastY = pts[pts.length - 1].y;
+        finalBeacon = pts[pts.length - 1];
 
-      ctx.lineTo(lastX, pad.top + plotH);
-      ctx.lineTo(firstX, pad.top + plotH);
-      ctx.closePath();
-      ctx.save();
-      const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
-      grad.addColorStop(0, color);
-      grad.addColorStop(1, 'transparent');
-      ctx.globalAlpha = fillAlpha;
-      ctx.fillStyle = grad;
-      ctx.fill();
-      ctx.restore();
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        if (pts.length === 2) {
+          ctx.lineTo(pts[1].x, pts[1].y);
+        } else {
+          for (let i = 1; i < pts.length - 1; i += 1) {
+            const mx = (pts[i].x + pts[i + 1].x) / 2;
+            const my = (pts[i].y + pts[i + 1].y) / 2;
+            ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+          }
+          ctx.lineTo(lastX, lastY);
+        }
 
-      drawLiveBeacon(lastX, lastY, color);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        ctx.lineTo(lastX, pad.top + plotH);
+        ctx.lineTo(firstX, pad.top + plotH);
+        ctx.closePath();
+        ctx.save();
+        const grad = ctx.createLinearGradient(0, pad.top, 0, pad.top + plotH);
+        grad.addColorStop(0, color);
+        grad.addColorStop(1, 'transparent');
+        ctx.globalAlpha = fillAlpha;
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+      });
+
+      if (finalBeacon) {
+        drawLiveBeacon(finalBeacon.x, finalBeacon.y, color);
+      }
     }
 
     drawSeries(seriesA, colorA, 0.22);
     drawSeries(seriesB, colorB, 0.15);
 
-    const lastA = seriesA[seriesA.length - 1] ?? 0;
-    const lastB = seriesB[seriesB.length - 1] ?? 0;
-    const fmt = (v) => {
-      if (unit === '%') return `${v.toFixed(1)}%`;
-      if (unit === 'KB/s') return `${v >= 100 ? Math.round(v) : v.toFixed(1)} KB/s`;
-      return `${v.toFixed(1)} MB/s`;
-    };
-
-    state.telemetryPlot = {
-      w,
-      h,
-      pad,
-      plotW,
-      plotH,
-      startTs,
-      rangeMs,
-      visiblePoints,
-      seriesA,
-      seriesB,
-      labelA,
-      labelB,
-      colorA,
-      colorB,
-      unit,
-      maxY
-    };
-
-    const tooltipEl = document.getElementById('telemetry-tooltip');
+    const tooltipEl = document.getElementById(tooltipId);
     if (
-      state.telemetryHoverX !== null &&
+      hoverX !== null &&
       visiblePoints.length > 0 &&
-      state.telemetryHoverX >= pad.left - 8 &&
-      state.telemetryHoverX <= w - pad.right + 8
+      hoverX >= pad.left - 8 &&
+      hoverX <= w - pad.right + 8
     ) {
       let bestIdx = 0;
       let bestDist = Infinity;
       for (let i = 0; i < visiblePoints.length; i += 1) {
-        const dist = Math.abs(pointX(visiblePoints[i].ts) - state.telemetryHoverX);
+        const dist = Math.abs(pointX(visiblePoints[i].ts) - hoverX);
         if (dist < bestDist) {
           bestDist = dist;
           bestIdx = i;
@@ -1550,8 +1683,8 @@ import {
       }
       const pt = visiblePoints[bestIdx];
       const hx = pointX(pt.ts);
-      const yA = pointY(seriesA[bestIdx] ?? 0);
-      const yB = pointY(seriesB[bestIdx] ?? 0);
+      const valA = seriesA[bestIdx];
+      const valB = seriesB[bestIdx];
 
       ctx.save();
       ctx.setLineDash([3, 3]);
@@ -1564,11 +1697,12 @@ import {
       ctx.restore();
 
       [
-        { y: yA, color: colorA },
-        { y: yB, color: colorB }
+        { v: valA, color: colorA },
+        { v: valB, color: colorB }
       ].forEach((dot) => {
+        if (dot.v === null || dot.v === undefined || !Number.isFinite(dot.v)) return;
         ctx.beginPath();
-        ctx.arc(hx, dot.y, 4.2, 0, Math.PI * 2);
+        ctx.arc(hx, pointY(dot.v), 4.2, 0, Math.PI * 2);
         ctx.fillStyle = dot.color;
         ctx.fill();
         ctx.lineWidth = 1.8;
@@ -1581,11 +1715,11 @@ import {
           <div class="chart-tooltip-ts">${escapeHtml(fmtAxisTs(pt.ts))}</div>
           <div class="chart-tooltip-row">
             <span class="chart-tooltip-lbl"><span class="chart-tooltip-swatch" style="background:${colorA}"></span>${escapeHtml(labelA)}</span>
-            <strong class="mono">${escapeHtml(fmt(seriesA[bestIdx] ?? 0))}</strong>
+            <strong class="mono">${escapeHtml(fmtA(valA ?? null))}</strong>
           </div>
           <div class="chart-tooltip-row">
             <span class="chart-tooltip-lbl"><span class="chart-tooltip-swatch" style="background:${colorB}"></span>${escapeHtml(labelB)}</span>
-            <strong class="mono">${escapeHtml(fmt(seriesB[bestIdx] ?? 0))}</strong>
+            <strong class="mono">${escapeHtml(fmtB(valB ?? null))}</strong>
           </div>
         `;
         tooltipEl.classList.remove('hidden');
@@ -1602,20 +1736,260 @@ import {
     }
 
     const latestVisible = visiblePoints[visiblePoints.length - 1] || lastHistoryPoint;
-    const standStr = latestVisible ? formatTimeShort(latestVisible.ts) : '—';
-    const subEl = document.getElementById('telemetry-subtitle');
+    const standStr = latestVisible ? (safeRangeSec > 900 ? formatDateTimeShort(latestVisible.ts) : formatTimeShort(latestVisible.ts)) : '—';
+    const subEl = subElId ? document.getElementById(subElId) : null;
     if (subEl) {
-      subEl.textContent = `${visiblePoints.length} Messpunkte (${Math.round(rangeSec / 60)} Min.) · Gespeichert · Stand: ${standStr}`;
+      subEl.textContent = `${visiblePoints.length} Messpunkte (${formatRangeLabel(safeRangeSec)}) · ${subPrefix} · Stand: ${standStr}`;
     }
 
-    const legendEl = document.getElementById('telemetry-legend');
+    const lastA = lastNonNull(seriesA);
+    const lastB = lastNonNull(seriesB);
+    const legendEl = legendElId ? document.getElementById(legendElId) : null;
     if (legendEl) {
       legendEl.innerHTML = `
-        <span class="legend-item"><span class="legend-swatch" style="background:${colorA}"></span>${escapeHtml(labelA)}: <strong class="mono">${fmt(lastA)}</strong></span>
-        <span class="legend-item"><span class="legend-swatch" style="background:${colorB}"></span>${escapeHtml(labelB)}: <strong class="mono">${fmt(lastB)}</strong></span>
+        <span class="legend-item"><span class="legend-swatch" style="background:${colorA}"></span>${escapeHtml(labelA)}: <strong class="mono">${escapeHtml(fmtA(lastA))}</strong></span>
+        <span class="legend-item"><span class="legend-swatch" style="background:${colorB}"></span>${escapeHtml(labelB)}: <strong class="mono">${escapeHtml(fmtB(lastB))}</strong></span>
         <span class="legend-item muted-text mono">Stand: ${escapeHtml(standStr)}</span>
       `;
     }
+  }
+
+  function drawTelemetryChart() {
+    const rangeSec = Number(state.chartRangeSec) || 60;
+    let source = rangeSec > 900 ? state.longHistory || [] : state.history || [];
+    if (rangeSec > 900 && state.history.length > 0) {
+      const livePt = state.history[state.history.length - 1];
+      const lastLong = source[source.length - 1];
+      if (livePt && (!lastLong || livePt.ts > lastLong.ts)) {
+        source = [...source, livePt];
+      }
+    }
+    drawDualSeriesTimeChart({
+      canvasId: 'telemetry-canvas',
+      tooltipId: 'telemetry-tooltip',
+      points: source,
+      rangeSec,
+      metricMode: state.chartMode,
+      hoverX: state.telemetryHoverX,
+      subElId: 'telemetry-subtitle',
+      legendElId: 'telemetry-legend',
+      subPrefix: 'Gespeichert'
+    });
+  }
+
+  function drawLongtermChart() {
+    let source = state.longtermHistory || [];
+    if (state.history.length > 0) {
+      const livePt = state.history[state.history.length - 1];
+      const lastPt = source[source.length - 1];
+      if (livePt && (!lastPt || livePt.ts > lastPt.ts)) {
+        source = [...source, livePt];
+      }
+    }
+    drawDualSeriesTimeChart({
+      canvasId: 'longterm-canvas',
+      tooltipId: 'longterm-tooltip',
+      points: source,
+      rangeSec: state.longtermRangeSec || 86400,
+      metricMode: state.longtermMetric || 'compute',
+      hoverX: state.longtermHoverX,
+      subElId: null,
+      legendElId: 'longterm-legend',
+      subPrefix: 'Langzeit'
+    });
+  }
+
+  async function loadLongtermTelemetry() {
+    const r = Number(state.longtermRangeSec) || 86400;
+    try {
+      const [sumRes, histRes] = await Promise.all([
+        fetch(`/api/telemetry/summary?rangeSec=${r}`, { cache: 'no-store' }),
+        fetch(`/api/telemetry/history?rangeSec=${r}&limit=2500`, { cache: 'no-store' })
+      ]);
+      if (sumRes.ok) {
+        state.longtermData = await sumRes.json();
+      }
+      if (histRes.ok) {
+        const histJson = await histRes.json();
+        state.longtermHistory = Array.isArray(histJson.points) ? histJson.points : [];
+      }
+      renderLongtermView();
+      drawLongtermChart();
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  function renderLongtermView() {
+    const data = state.longtermData;
+    const subEl = document.getElementById('longterm-subtitle');
+    const kpiGrid = document.getElementById('longterm-kpi-grid');
+    const tbody = document.getElementById('longterm-stats-tbody');
+    if (!kpiGrid || !tbody) return;
+
+    if (!data || !data.stats) {
+      if (subEl) subEl.textContent = 'Noch keine Langzeit-Messwerte vorhanden.';
+      kpiGrid.innerHTML = '';
+      tbody.innerHTML = '<tr><td colspan="8" class="muted-text">Noch keine Langzeitdaten im gewählten Zeitraum gesammelt.</td></tr>';
+      return;
+    }
+
+    const resLabelMap = { '1s': '1 Sek.', '1m': '1 Min.', '5m': '5 Min.', '1h': '1 Std.', '1d': '1 Tag' };
+    const granLabel = data.granularity === 'hour' ? 'Stunden-Tabelle' : 'Tages-Tabelle';
+    const standStr = data.lastSampleAt ? formatDateTimeShort(data.lastSampleAt) : '—';
+    if (subEl) {
+      subEl.textContent = `${formatRangeLabel(data.rangeSec)} · ${formatNumber(data.pointCount)} Messpunkte (Auflösung ${resLabelMap[data.resolution] || data.resolution}) · ${granLabel} · Stand: ${standStr}`;
+    }
+
+    const s = data.stats;
+    const cards = [
+      {
+        label: 'CPU-Auslastung',
+        val: `${Number(s.cpu?.avg ?? 0).toFixed(1)}%`,
+        sub: `Max ${Number(s.cpu?.max ?? 0).toFixed(1)}% · Min ${Number(s.cpu?.min ?? 0).toFixed(1)}%`
+      },
+      {
+        label: 'RAM-Belegung',
+        val: `${Number(s.ram?.avg ?? 0).toFixed(1)}%`,
+        sub: `Max ${Number(s.ram?.max ?? 0).toFixed(1)}% · Min ${Number(s.ram?.min ?? 0).toFixed(1)}%`
+      },
+      {
+        label: 'CPU-Temperatur',
+        val: s.cpuTemp ? `${Number(s.cpuTemp.avg).toFixed(1)} °C` : '—',
+        sub: s.cpuTemp ? `Max ${Number(s.cpuTemp.max).toFixed(1)} °C · Min ${Number(s.cpuTemp.min).toFixed(1)} °C` : 'Kein Temp-Sensor aktiv'
+      },
+      {
+        label: 'Strom & Kosten',
+        val: s.power ? `${Number(s.power.avgWatts).toFixed(1)} W` : '—',
+        sub: s.power ? `${Number(s.power.totalKwh).toFixed(2)} kWh · ~${Number(s.power.estimatedCostEur).toFixed(2)} €` : 'Keine Leistungsdaten'
+      },
+      {
+        label: 'Netzwerk gesamt',
+        val: `↓${Number(s.network?.totalRxGB ?? 0).toFixed(2)} GB`,
+        sub: `↑${Number(s.network?.totalTxGB ?? 0).toFixed(2)} GB · Peak ${Number(s.network?.peakRxMBs ?? 0).toFixed(1)} MB/s`
+      },
+      {
+        label: 'Festplatten I/O',
+        val: `R ${Number(s.diskIo?.totalReadGB ?? 0).toFixed(2)} GB`,
+        sub: `W ${Number(s.diskIo?.totalWriteGB ?? 0).toFixed(2)} GB · Peak ${Number(Math.max(s.diskIo?.peakReadMBs ?? 0, s.diskIo?.peakWriteMBs ?? 0)).toFixed(1)} MB/s`
+      }
+    ];
+
+    kpiGrid.innerHTML = cards
+      .map((c) => `
+        <div class="longterm-kpi-card">
+          <span class="longterm-kpi-label">${escapeHtml(c.label)}</span>
+          <strong class="longterm-kpi-val mono">${escapeHtml(c.val)}</strong>
+          <span class="longterm-kpi-sub mono">${escapeHtml(c.sub)}</span>
+        </div>
+      `)
+      .join('');
+
+    const sortKey = state.longtermSortBy || 'bucketTs';
+    const dir = state.longtermSortDir === 'asc' ? 1 : -1;
+    const rows = [...(data.rows || [])].sort((a, b) => {
+      const av = a[sortKey] ?? -Infinity;
+      const bv = b[sortKey] ?? -Infinity;
+      return (Number(av) - Number(bv)) * dir;
+    });
+
+    document.querySelectorAll('#host-longterm-card [data-lt-sort]').forEach((btn) => {
+      const active = btn.dataset.ltSort === sortKey;
+      btn.classList.toggle('active', active);
+      btn.dataset.sortDir = active ? (state.longtermSortDir === 'asc' ? '▲' : '▼') : '';
+    });
+
+    if (rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="muted-text">Noch keine Stunden- oder Tageswerte vorhanden.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = rows
+      .map((r) => {
+        const tempStr = r.tempMax !== null && r.tempMax !== undefined ? `${Number(r.tempMax).toFixed(1)} °C` : '—';
+        const pwrStr = r.powerAvgW !== null && r.powerAvgW !== undefined
+          ? `${Number(r.powerAvgW).toFixed(1)} W · ${Number(r.energyKwh || 0).toFixed(3)} kWh`
+          : '—';
+        const stoParts = [];
+        if (r.diskUsedPct !== null && r.diskUsedPct !== undefined) stoParts.push(`${Number(r.diskUsedPct).toFixed(1)}% Pool`);
+        if (r.batteryMin !== null && r.batteryMin !== undefined) stoParts.push(`Akku min ${Math.round(r.batteryMin)}%`);
+        return `
+          <tr>
+            <td data-label="Zeitraum" class="mono"><strong>${escapeHtml(r.periodLabel)}</strong> <span class="muted-text" style="font-size:10.5px;">(${formatNumber(r.samples)}×)</span></td>
+            <td data-label="CPU Ø / Max" class="num mono">${Number(r.cpuAvg).toFixed(1)}% / <span class="muted-text">${Number(r.cpuMax).toFixed(1)}%</span></td>
+            <td data-label="RAM Ø / Max" class="num mono">${Number(r.ramAvg).toFixed(1)}% / <span class="muted-text">${Number(r.ramMax).toFixed(1)}%</span></td>
+            <td data-label="Temp Max" class="num mono">${escapeHtml(tempStr)}</td>
+            <td data-label="Strom Ø / kWh" class="num mono">${escapeHtml(pwrStr)}</td>
+            <td data-label="Netzwerk" class="num mono">↓${Number(r.netRxGB).toFixed(2)} / ↑${Number(r.netTxGB).toFixed(2)} GB</td>
+            <td data-label="Disk I/O" class="num mono">${Number(r.diskReadGB).toFixed(2)} / ${Number(r.diskWriteGB).toFixed(2)} GB</td>
+            <td data-label="Speicher / Akku" class="num mono">${escapeHtml(stoParts.join(' · ') || '—')}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function exportLongtermCsv() {
+    const rows = state.longtermData?.rows || [];
+    if (rows.length === 0) {
+      alert('Noch keine Langzeit-Tabellendaten zum Exportieren vorhanden.');
+      return;
+    }
+    const headers = [
+      'Zeitraum',
+      'Messpunkte',
+      'CPU Durchschnitt (%)',
+      'CPU Max (%)',
+      'RAM Durchschnitt (%)',
+      'RAM Max (%)',
+      'Temp Max (C)',
+      'Strom Durchschnitt (W)',
+      'Energie (kWh)',
+      'Netzwerk Empfangen (GB)',
+      'Netzwerk Senden (GB)',
+      'Disk Lesen (GB)',
+      'Disk Schreiben (GB)',
+      'Speicher belegt (%)',
+      'Akku Min (%)'
+    ];
+    const fmtCsv = (v) => {
+      if (v === null || v === undefined) return '';
+      const s = String(v).replace(/"/g, '""');
+      return s.includes(';') || s.includes('"') || s.includes('\n') ? `"${s}"` : s;
+    };
+    const lines = [headers.join(';')];
+    rows.forEach((r) => {
+      lines.push(
+        [
+          r.periodLabel,
+          r.samples,
+          r.cpuAvg,
+          r.cpuMax,
+          r.ramAvg,
+          r.ramMax,
+          r.tempMax ?? '',
+          r.powerAvgW ?? '',
+          r.energyKwh ?? '',
+          r.netRxGB,
+          r.netTxGB,
+          r.diskReadGB,
+          r.diskWriteGB,
+          r.diskUsedPct ?? '',
+          r.batteryMin ?? ''
+        ]
+          .map(fmtCsv)
+          .join(';')
+      );
+    });
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `homeserver-langzeit-${Math.round((Number(state.longtermRangeSec) || 86400) / 3600)}h.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function renderMediaOverview(data) {
@@ -1941,9 +2315,17 @@ import {
       .join('');
   }
 
+  function formatSignedBytes(bytes) {
+    if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes))) return '—';
+    const n = Number(bytes);
+    if (n === 0) return '±0 B';
+    const sign = n > 0 ? '+' : '-';
+    return `${sign}${formatBytesDecimal(Math.abs(n))}`;
+  }
+
   async function loadStorageHistory() {
     try {
-      const res = await fetch('/api/storage/history?limit=40', { cache: 'no-store' });
+      const res = await fetch('/api/storage/history?limit=100', { cache: 'no-store' });
       if (!res.ok) return;
       renderStorageHistory(await res.json());
     } catch {
@@ -1952,35 +2334,176 @@ import {
   }
 
   function renderStorageHistory(historyData) {
+    state.storageHistoryData = historyData || null;
     const tbody = document.getElementById('storage-history-tbody');
     const meta = document.getElementById('storage-history-meta');
-    if (!tbody) return;
+    const strip = document.getElementById('storage-growth-strip');
     const entries = historyData?.entries || [];
+
+    if (strip) {
+      const s = historyData?.summary;
+      if (!s) {
+        strip.innerHTML = '';
+      } else {
+        const clsDelta = (v) => (v > 0 ? 'is-up' : v < 0 ? 'is-down' : '');
+        const progStr = s.estimatedDaysTo95Pct === 0
+          ? '≥ 95% erreicht'
+          : s.estimatedDaysTo95Pct !== null && s.estimatedDaysTo95Pct !== undefined
+            ? `~${formatNumber(s.estimatedDaysTo95Pct)} Tage`
+            : 'Stabil';
+        const dailyStr = s.avgDailyGrowthBytes !== null && s.avgDailyGrowthBytes !== undefined
+          ? `${formatSignedBytes(s.avgDailyGrowthBytes)}/Tag`
+          : 'Noch zu wenig Daten';
+        strip.innerHTML = `
+          <div class="storage-growth-chip"><span>Aktuell belegt</span><strong class="mono">${formatBytesDecimal(s.latestUsedBytes)} / ${formatBytesDecimal(s.latestTotalBytes)} (${Number(s.latestUsedPercent || 0).toFixed(1)}%)</strong></div>
+          <div class="storage-growth-chip ${clsDelta(s.delta24hBytes)}"><span>24 Std</span><strong class="mono">${escapeHtml(formatSignedBytes(s.delta24hBytes))}</strong></div>
+          <div class="storage-growth-chip ${clsDelta(s.delta7dBytes)}"><span>7 Tage</span><strong class="mono">${escapeHtml(formatSignedBytes(s.delta7dBytes))}</strong></div>
+          <div class="storage-growth-chip ${clsDelta(s.avgDailyGrowthBytes)}"><span>Ø Wachstum / Tag</span><strong class="mono">${escapeHtml(dailyStr)}</strong></div>
+          <div class="storage-growth-chip"><span>Prognose 95%</span><strong class="mono">${escapeHtml(progStr)}</strong></div>
+        `;
+      }
+    }
+
     if (meta) {
+      const totalCount = historyData?.count || entries.length;
       meta.textContent = historyData?.lastRecordedAt
-        ? `${entries.length} gespeicherte Messpunkte · Letzter Stand: ${new Date(historyData.lastRecordedAt).toLocaleString('de-DE')}`
+        ? `${formatNumber(totalCount)} gespeicherte Messpunkte (bis zu 30 Tage) · Letzter Stand: ${new Date(historyData.lastRecordedAt).toLocaleString('de-DE')}`
         : 'Noch keine Messpunkte gespeichert';
     }
+
+    if (!tbody) return;
     if (entries.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="3" class="muted-text">Noch keine gespeicherten Snapshots vorhanden.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="muted-text">Noch keine gespeicherten Snapshots vorhanden.</td></tr>`;
+      drawStorageHistoryChart();
       return;
     }
+
     tbody.innerHTML = entries
-      .slice(0, 25)
+      .slice(0, 60)
       .map((entry) => {
         const tsStr = entry.ts ? new Date(entry.ts).toLocaleString('de-DE') : '—';
+        const delta = Number(entry.deltaUsedBytes) || 0;
+        const deltaColor = delta > 0 ? 'var(--accent-red)' : delta < 0 ? 'var(--accent-emerald)' : 'var(--text-muted)';
         const diskSummary = (entry.disks || [])
           .map((d) => `${escapeHtml(d.label || d.mountpoint)}: ${formatBytesDecimal(d.usedBytes)} / ${formatBytesDecimal(d.totalBytes)} (${Number(d.usedPercent || 0).toFixed(1)}%)`)
           .join(' · ');
         return `
           <tr>
-            <td class="mono" style="white-space:nowrap;">${escapeHtml(tsStr)}</td>
-            <td class="num mono">${formatBytesDecimal(entry.usedBytes)} / ${formatBytesDecimal(entry.totalBytes)} (${Number(entry.usedPercent || 0).toFixed(1)}%)</td>
-            <td style="font-size:12px;color:var(--text-secondary);">${diskSummary || '—'}</td>
+            <td data-label="Zeitstempel" class="mono" style="white-space:nowrap;">${escapeHtml(tsStr)}</td>
+            <td data-label="Gesamt belegt" class="num mono">${formatBytesDecimal(entry.usedBytes)} / ${formatBytesDecimal(entry.totalBytes)} (${Number(entry.usedPercent || 0).toFixed(1)}%)</td>
+            <td data-label="Veränderung" class="num mono" style="color:${deltaColor};">${escapeHtml(formatSignedBytes(delta))}</td>
+            <td data-label="Laufwerke" style="font-size:12px;color:var(--text-secondary);">${diskSummary || '—'}</td>
           </tr>
         `;
       })
       .join('');
+
+    drawStorageHistoryChart();
+  }
+
+  function drawStorageHistoryChart() {
+    const canvas = document.getElementById('storage-history-canvas');
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 40) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const width = rect.width;
+    const height = rect.height || 150;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, width, height);
+
+    const style = getComputedStyle(document.documentElement);
+    const gridColor = style.getPropertyValue('--grid-line').trim() || 'rgba(128,128,128,0.16)';
+    const mutedColor = style.getPropertyValue('--text-muted').trim() || '#6f737d';
+    const accentColor = style.getPropertyValue('--accent-blue').trim() || '#0a84ff';
+
+    const entries = state.storageHistoryData?.entries || [];
+    if (entries.length === 0) {
+      ctx.fillStyle = mutedColor;
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Noch keine Verlaufsdaten gespeichert', width / 2, height / 2);
+      return;
+    }
+
+    const pts = [...entries].reverse();
+    const vals = pts.map((e) => Number(e.usedPercent) || 0);
+    const minVal = Math.max(0, Math.floor(Math.min(...vals) - 5));
+    const maxVal = Math.min(100, Math.ceil(Math.max(...vals) + 5));
+    const spanY = Math.max(5, maxVal - minVal);
+
+    const padL = 44;
+    const padR = 14;
+    const padT = 16;
+    const padB = 24;
+    const plotW = Math.max(40, width - padL - padR);
+    const plotH = Math.max(30, height - padT - padB);
+
+    const xOf = (idx) => (pts.length <= 1 ? padL + plotW / 2 : padL + (idx / (pts.length - 1)) * plotW);
+    const yOf = (val) => padT + plotH - ((val - minVal) / spanY) * plotH;
+
+    ctx.strokeStyle = gridColor;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    [0, 0.5, 1].forEach((f) => {
+      const y = padT + f * plotH;
+      const v = maxVal - f * spanY;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.fillText(`${v.toFixed(0)}%`, padL - 6, y + 3.5);
+    });
+
+    const coords = pts.map((p, i) => ({ x: xOf(i), y: yOf(Number(p.usedPercent) || 0), p }));
+
+    if (coords.length > 1) {
+      const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+      grad.addColorStop(0, 'rgba(10, 132, 255, 0.28)');
+      grad.addColorStop(1, 'rgba(10, 132, 255, 0.02)');
+      ctx.beginPath();
+      ctx.moveTo(coords[0].x, padT + plotH);
+      coords.forEach((c) => ctx.lineTo(c.x, c.y));
+      ctx.lineTo(coords[coords.length - 1].x, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+
+      ctx.beginPath();
+      coords.forEach((c, idx) => (idx === 0 ? ctx.moveTo(c.x, c.y) : ctx.lineTo(c.x, c.y)));
+      ctx.strokeStyle = accentColor;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    if (coords.length <= 40) {
+      ctx.fillStyle = accentColor;
+      coords.forEach((c) => {
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, coords.length === 1 ? 4 : 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    const fmtTick = (ts) => {
+      if (!ts) return '';
+      const d = new Date(ts);
+      return `${d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })} ${d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}`;
+    };
+    ctx.fillStyle = mutedColor;
+    ctx.font = '10.5px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(fmtTick(pts[0]?.ts), padL, height - 6);
+    if (pts.length > 1) {
+      ctx.textAlign = 'right';
+      ctx.fillText(`${fmtTick(pts[pts.length - 1]?.ts)} · ${(Number(pts[pts.length - 1]?.usedPercent) || 0).toFixed(1)}%`, padL + plotW, height - 6);
+    }
   }
 
   // ==================== SMB SHARES ====================
@@ -2362,7 +2885,7 @@ import {
       .join('');
   }
 
-  function renderDockerTables(docker) {
+  function renderDockerTables(docker, forceFull = false) {
     const overviewSubtitle = document.getElementById('docker-overview-subtitle');
     const fullSubtitle = document.getElementById('docker-full-subtitle');
 
@@ -2370,9 +2893,8 @@ import {
       const msg = docker.reason || 'Docker API nicht verfügbar';
       overviewSubtitle.textContent = msg;
       fullSubtitle.textContent = msg;
-      const emptyRow = `<tr><td colspan="7" class="muted-text">${escapeHtml(msg)}</td></tr>`;
-      document.getElementById('overview-docker-tbody').innerHTML = emptyRow;
-      document.getElementById('docker-full-tbody').innerHTML = emptyRow;
+      document.getElementById('overview-docker-tbody').innerHTML = `<tr><td colspan="6" class="muted-text">${escapeHtml(msg)}</td></tr>`;
+      document.getElementById('docker-full-tbody').innerHTML = `<tr><td colspan="8" class="muted-text">${escapeHtml(msg)}</td></tr>`;
       return;
     }
 
@@ -2409,19 +2931,22 @@ import {
       return `<span class="tag ${cls}">${escapeHtml(label)}</span>`;
     };
 
-    document.getElementById('overview-docker-tbody').innerHTML = overviewContainers
-      .map((c) => {
-        const quickCtrl = docker.allowControl
-          ? c.state === 'running'
-            ? `<button class="btn-secondary btn-sm" data-docker-action="restart" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Container neu starten">Neustart</button>`
-            : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Container starten">Start</button>`
-          : '';
-        const quickPullUpd = docker.allowControl
-          ? c.updateAvailable
-            ? `<button class="btn-primary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neues Image ziehen &amp; Container updaten">Update</button>`
-            : `<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (docker pull)">Pull</button>`
-          : '';
-        return `
+    const overviewTbody = document.getElementById('overview-docker-tbody');
+    overviewTbody.innerHTML = overviewContainers.length === 0
+      ? '<tr><td colspan="6" class="muted-text">Keine passenden Container.</td></tr>'
+      : overviewContainers
+          .map((c) => {
+            const quickCtrl = docker.allowControl
+              ? c.state === 'running'
+                ? `<button class="btn-secondary btn-sm" data-docker-action="restart" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Container neu starten">Neustart</button>`
+                : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Container starten">Start</button>`
+              : '';
+            const quickPullUpd = docker.allowControl
+              ? c.updateAvailable
+                ? `<button class="btn-primary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neues Image ziehen &amp; Container updaten">Update</button>`
+                : `<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (docker pull)">Pull</button>`
+              : '';
+            return `
         <tr>
           <td>
             <div class="container-name">
@@ -2444,8 +2969,8 @@ import {
           </td>
         </tr>
       `;
-      })
-      .join('');
+          })
+          .join('');
 
     const fullSearch = (document.getElementById('docker-full-search').value || '').toLowerCase();
     const filteredFull = docker.containers.filter((c) => {
@@ -2457,79 +2982,93 @@ import {
 
     const portainerBase = getPortainerBaseUrl();
     const endpointId = state.snapshot?.portainer?.endpointId || 1;
-
     const policies = docker.autoUpdate?.policies || {};
-    document.getElementById('docker-full-tbody').innerHTML = filteredFull
-      .map((c) => {
-        const primaryCtrl = docker.allowControl
-          ? c.state === 'running'
-            ? `<button class="btn-secondary btn-sm" data-open-term="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Shell-Terminal öffnen">&gt;_</button>
-               <button class="btn-secondary btn-sm" data-docker-action="restart" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Neustart</button>
-               <button class="btn-secondary btn-sm" data-docker-action="stop" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Stop</button>`
-            : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Start</button>`
-          : '';
-        const secondaryItems = [];
-        if (docker.allowControl) {
-          secondaryItems.push(`<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (ohne Neustart)">Pull</button>`);
-          secondaryItems.push(`<button class="btn-secondary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen &amp; Container neu erstellen">Update</button>`);
-          secondaryItems.push(`<button class="btn-secondary btn-sm" data-edit-container="${escapeHtml(c.id)}" title="Ports/Volumes bearbeiten">Bearbeiten</button>`);
-          if (c.state !== 'running') {
-            secondaryItems.push(`<button class="btn-danger-ghost btn-sm" data-docker-action="remove" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Löschen</button>`);
-          }
-        }
-        if (portainerBase && portainerBase !== '#' && c.fullId) {
-          secondaryItems.push(`<a class="btn-secondary btn-sm" href="${escapeHtml(safeHref(`${portainerBase}/#!/${endpointId}/docker/containers/${c.fullId}`))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;" title="In Portainer öffnen">Portainer ↗</a>`);
-        }
-        const moreMenu = secondaryItems.length > 0
-          ? `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(c.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${secondaryItems.join('')}</div></details>`
-          : '';
-        const updTitle = c.updateCheckedAt
-          ? `Neueres Image in der Registry verfügbar (geprüft: ${formatDateTimeShort(c.updateCheckedAt)}) — klicken zum Updaten`
-          : 'Neueres Image in der Registry verfügbar — klicken zum Updaten';
-        const policy = policies[c.name] || 'off';
-        const memLimitText = c.configuredMemoryLimitBytes
-          ? `Limit ${formatBytesBinary(c.configuredMemoryLimitBytes)}`
-          : (c.state === 'running' ? '<span class="tag tag-warn" style="font-size:10px;">Kein RAM-Limit</span>' : '');
-        const oomBadge = c.oomKilled
-          ? '<span class="tag tag-crit" style="margin-left:5px;font-size:10px;">OOMKilled</span>'
-          : '';
-        return `
-          <tr>
-            <td>
-              <div class="container-name">
-                ${escapeHtml(c.name)}
-                ${c.stackName ? `<span class="tag" style="margin-left:5px;font-size:10px;">Stack: ${escapeHtml(c.stackName)}</span>` : ''}
-                ${oomBadge}
-                ${c.updateAvailable ? `<button type="button" class="tag tag-warn" data-open-update-details="available" title="${escapeHtml(updTitle)} — Klicken für Details &amp; Update" style="margin-left:5px;font-size:10px;cursor:pointer;">Update verfügbar</button>` : ''}
-              </div>
-              <div class="container-sub mono">${escapeHtml(c.statusText)}${c.restartCount > 0 ? ` · ${c.restartCount} Restarts` : ''}</div>
-            </td>
-            <td class="mono docker-img-cell" title="${escapeHtml(c.image)}">${escapeHtml(c.image)}</td>
-            <td>${renderStateBadge(c)}</td>
-            <td class="num mono">${c.state === 'running' ? `${c.cpuPercent.toFixed(1)}%` : '—'}</td>
-            <td class="num mono">
-              <div>${c.state === 'running' ? formatBytesBinary(c.memoryBytes) : '—'}</div>
-              ${memLimitText ? `<div style="font-size:10.5px;color:var(--text-muted);">${memLimitText}</div>` : ''}
-            </td>
-            <td>${renderPortBadges(c.ports)}</td>
-            <td>
-              <select class="input-sm" data-autoupdate-policy="${escapeHtml(c.name)}" style="min-width:96px;padding:3px 6px;font-size:11.5px;">
-                <option value="off"${policy === 'off' ? ' selected' : ''}>Aus</option>
-                <option value="notify"${policy === 'notify' ? ' selected' : ''}>Melden</option>
-                <option value="auto"${policy === 'auto' ? ' selected' : ''}>Auto</option>
-              </select>
-            </td>
-            <td class="num">
-              <div class="table-actions-row">
-                ${primaryCtrl}
-                <button class="btn-secondary btn-sm" data-view-logs="${escapeHtml(c.id)}" data-container-name="${escapeHtml(c.name)}">Logs</button>
-                ${moreMenu}
-              </div>
-            </td>
-          </tr>
-        `;
-      })
-      .join('');
+    const fullTbody = document.getElementById('docker-full-tbody');
+    const dockerBusy = !forceFull && Boolean(
+      fullTbody && (
+        fullTbody.querySelector('details.table-action-menu[open]') ||
+        (document.activeElement && fullTbody.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')
+      )
+    );
+
+    if (dockerBusy) {
+      state.dockerTableUpdatePending = true;
+    } else if (fullTbody) {
+      state.dockerTableUpdatePending = false;
+      fullTbody.innerHTML = filteredFull.length === 0
+        ? '<tr><td colspan="8" class="muted-text">Keine passenden Container.</td></tr>'
+        : filteredFull
+            .map((c) => {
+              const primaryCtrl = docker.allowControl
+                ? c.state === 'running'
+                  ? `<button class="btn-secondary btn-sm" data-open-term="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Shell-Terminal öffnen">&gt;_</button>
+                     <button class="btn-secondary btn-sm" data-docker-action="restart" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Neustart</button>
+                     <button class="btn-secondary btn-sm" data-docker-action="stop" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Stop</button>`
+                  : `<button class="btn-secondary btn-sm" data-docker-action="start" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Start</button>`
+                : '';
+              const secondaryItems = [];
+              if (docker.allowControl) {
+                secondaryItems.push(`<button class="btn-secondary btn-sm" data-docker-action="pull" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen (ohne Neustart)">Pull</button>`);
+                secondaryItems.push(`<button class="btn-secondary btn-sm" data-update-container="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}" title="Neuestes Image ziehen &amp; Container neu erstellen">Update</button>`);
+                secondaryItems.push(`<button class="btn-secondary btn-sm" data-edit-container="${escapeHtml(c.id)}" title="Ports/Volumes bearbeiten">Bearbeiten</button>`);
+                if (c.state !== 'running') {
+                  secondaryItems.push(`<button class="btn-danger-ghost btn-sm" data-docker-action="remove" data-cid="${escapeHtml(c.id)}" data-cname="${escapeHtml(c.name)}">Löschen</button>`);
+                }
+              }
+              if (portainerBase && portainerBase !== '#' && c.fullId) {
+                secondaryItems.push(`<a class="btn-secondary btn-sm" href="${escapeHtml(safeHref(`${portainerBase}/#!/${endpointId}/docker/containers/${c.fullId}`))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;" title="In Portainer öffnen">Portainer ↗</a>`);
+              }
+              const moreMenu = secondaryItems.length > 0
+                ? `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(c.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${secondaryItems.join('')}</div></details>`
+                : '';
+              const updTitle = c.updateCheckedAt
+                ? `Neueres Image in der Registry verfügbar (geprüft: ${formatDateTimeShort(c.updateCheckedAt)}) — klicken zum Updaten`
+                : 'Neueres Image in der Registry verfügbar — klicken zum Updaten';
+              const policy = policies[c.name] || 'off';
+              const memLimitText = c.configuredMemoryLimitBytes
+                ? `Limit ${formatBytesBinary(c.configuredMemoryLimitBytes)}`
+                : (c.state === 'running' ? '<span class="tag tag-warn" style="font-size:10px;">Kein RAM-Limit</span>' : '');
+              const oomBadge = c.oomKilled
+                ? '<span class="tag tag-crit" style="margin-left:5px;font-size:10px;">OOMKilled</span>'
+                : '';
+              return `
+                <tr>
+                  <td>
+                    <div class="container-name">
+                      ${escapeHtml(c.name)}
+                      ${c.stackName ? `<span class="tag" style="margin-left:5px;font-size:10px;">Stack: ${escapeHtml(c.stackName)}</span>` : ''}
+                      ${oomBadge}
+                      ${c.updateAvailable ? `<button type="button" class="tag tag-warn" data-open-update-details="available" title="${escapeHtml(updTitle)} — Klicken für Details &amp; Update" style="margin-left:5px;font-size:10px;cursor:pointer;">Update verfügbar</button>` : ''}
+                    </div>
+                    <div class="container-sub mono">${escapeHtml(c.statusText)}${c.restartCount > 0 ? ` · ${c.restartCount} Restarts` : ''}</div>
+                  </td>
+                  <td class="mono docker-img-cell" title="${escapeHtml(c.image)}">${escapeHtml(c.image)}</td>
+                  <td>${renderStateBadge(c)}</td>
+                  <td class="num mono">${c.state === 'running' ? `${c.cpuPercent.toFixed(1)}%` : '—'}</td>
+                  <td class="num mono">
+                    <div>${c.state === 'running' ? formatBytesBinary(c.memoryBytes) : '—'}</div>
+                    ${memLimitText ? `<div style="font-size:10.5px;color:var(--text-muted);">${memLimitText}</div>` : ''}
+                  </td>
+                  <td>${renderPortBadges(c.ports)}</td>
+                  <td>
+                    <select class="input-sm" data-autoupdate-policy="${escapeHtml(c.name)}" style="min-width:96px;padding:3px 6px;font-size:11.5px;">
+                      <option value="off"${policy === 'off' ? ' selected' : ''}>Aus</option>
+                      <option value="notify"${policy === 'notify' ? ' selected' : ''}>Melden</option>
+                      <option value="auto"${policy === 'auto' ? ' selected' : ''}>Auto</option>
+                    </select>
+                  </td>
+                  <td class="num">
+                    <div class="table-actions-row">
+                      ${primaryCtrl}
+                      <button class="btn-secondary btn-sm" data-view-logs="${escapeHtml(c.id)}" data-container-name="${escapeHtml(c.name)}">Logs</button>
+                      ${moreMenu}
+                    </div>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('');
+    }
 
     const oomSummaryEl = document.getElementById('docker-oom-summary');
     const oomTbody = document.getElementById('docker-oom-tbody');
@@ -2636,6 +3175,7 @@ import {
     const q = String(queryText || '').trim();
     if (!q) {
       state.filesGlobalResults = null;
+      state.filesRenderLimit = 100;
       renderFilesView();
       return;
     }
@@ -2645,21 +3185,31 @@ import {
       const data = await res.json();
       if ((document.getElementById('files-search')?.value || '').trim() !== q) return;
       state.filesGlobalResults = data;
+      state.filesRenderLimit = 100;
       renderFilesView();
     } catch {
       state.filesGlobalResults = null;
+      state.filesRenderLimit = 100;
       renderFilesView();
     }
   }
 
   async function loadFilesDirectory(targetPath) {
+    const seq = ++state.filesLoadSeq;
     state.filesTrashMode = false;
     state.filesPath = targetPath || '/';
+    state.filesRenderLimit = 100;
+    state.filesGlobalResults = null;
     state.selectedFiles.clear();
+    const selAll = document.getElementById('files-select-all');
+    if (selAll) selAll.checked = false;
+    const searchEl = document.getElementById('files-search');
+    if (searchEl && state.filesSearchScope === 'global') searchEl.value = '';
     updateBulkBar();
     document.getElementById('btn-files-trash')?.classList.remove('active');
     document.getElementById('files-trash-bar')?.classList.add('hidden');
     document.getElementById('files-trash-container')?.classList.add('hidden');
+    document.getElementById('files-load-more')?.classList.add('hidden');
     document.getElementById('files-header-actions')?.classList.remove('hidden');
 
     startGlobalProgress();
@@ -2667,12 +3217,17 @@ import {
     try {
       const res = await fetch(`/api/files/list?path=${encodeURIComponent(state.filesPath)}`);
       if (!res.ok) throw new Error('Ordner konnte nicht geladen werden');
-      state.filesListing = await res.json();
+      const listing = await res.json();
+      if (seq !== state.filesLoadSeq) return;
+      state.filesListing = listing;
       renderFilesView();
     } catch (err) {
+      if (seq !== state.filesLoadSeq) return;
       document.getElementById('files-tbody').innerHTML = `<tr><td colspan="6" class="form-error">${escapeHtml(err.message)}</td></tr>`;
     } finally {
-      setInlineProgress('files-load-progress', { active: false });
+      if (seq === state.filesLoadSeq) {
+        setInlineProgress('files-load-progress', { active: false });
+      }
       endGlobalProgress();
     }
   }
@@ -2680,11 +3235,15 @@ import {
   async function loadTrashView() {
     state.filesTrashMode = true;
     state.selectedTrashKeys.clear();
+    const trashSelAll = document.getElementById('trash-select-all');
+    if (trashSelAll) trashSelAll.checked = false;
     document.getElementById('btn-files-trash')?.classList.add('active');
     document.querySelectorAll('#files-roots-list .file-root-btn').forEach((b) => b.classList.remove('active'));
     document.getElementById('files-bulk-bar')?.classList.add('hidden');
     document.getElementById('files-list-container')?.classList.add('hidden');
     document.getElementById('files-grid-container')?.classList.add('hidden');
+    document.getElementById('files-load-more')?.classList.add('hidden');
+    document.getElementById('files-count-info')?.classList.add('hidden');
     document.getElementById('files-trash-bar')?.classList.remove('hidden');
     document.getElementById('files-trash-container')?.classList.remove('hidden');
     document.getElementById('files-breadcrumbs').innerHTML = `<button class="crumb-btn" data-open-dir="/">Laufwerke</button><span class="crumb-sep">/</span><span class="tag">Papierkorb</span>`;
@@ -2695,7 +3254,7 @@ import {
       state.trashListing = await res.json();
       renderTrashView();
     } catch (err) {
-      document.getElementById('files-trash-tbody').innerHTML = `<tr><td colspan="6" class="form-error">${escapeHtml(err.message)}</td></tr>`;
+      document.getElementById('files-trash-tbody').innerHTML = `<tr><td colspan="7" class="form-error">${escapeHtml(err.message)}</td></tr>`;
     }
   }
 
@@ -2716,7 +3275,7 @@ import {
 
     const tbody = document.getElementById('files-trash-tbody');
     if (filtered.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="muted-text">Der Papierkorb ist leer.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-text">Der Papierkorb ist leer.</td></tr>`;
       updateTrashBulkBar();
       return;
     }
@@ -2725,6 +3284,7 @@ import {
       .map((item) => {
         const checked = state.selectedTrashKeys.has(item.trashKey) ? 'checked' : '';
         const delStr = item.deletedAt ? new Date(item.deletedAt).toLocaleString('de-DE') : '—';
+        const remText = item.remainingDays === 0 ? 'Heute' : item.remainingDays > 0 ? `in ${item.remainingDays} Tagen` : '—';
         return `
           <tr>
             <td><input type="checkbox" class="trash-select-cb" data-trash-key="${escapeHtml(item.trashKey)}" ${checked} /></td>
@@ -2737,6 +3297,7 @@ import {
             <td class="mono" style="font-size:11.5px;color:var(--text-secondary);">${escapeHtml(item.originalPath)}</td>
             <td class="num mono">${item.isDirectory ? 'Ordner' : formatBytesDecimal(item.sizeBytes)}</td>
             <td class="mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(delStr)}</td>
+            <td class="mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(remText)}</td>
             <td class="num">
               <div class="table-actions-row">
                 <button class="btn-secondary btn-sm" data-trash-restore="${escapeHtml(item.trashKey)}">Wiederherstellen</button>
@@ -2775,6 +3336,30 @@ import {
     if (item.isDirectory) return svgIcon('folder');
     var map = { image: 'image', video: 'video', audio: 'audio', pdf: 'pdf', text: 'text', archive: 'archive' };
     return svgIcon(map[item.kind] || 'file');
+  }
+
+  function sortFilesItems(items) {
+    const sortBy = state.filesSortBy || 'name';
+    const dir = state.filesSortDir === 'desc' ? -1 : 1;
+    return [...items].sort((a, b) => {
+      if (Boolean(a.isDirectory) !== Boolean(b.isDirectory)) {
+        return a.isDirectory ? -1 : 1;
+      }
+      let cmp = 0;
+      if (sortBy === 'size') {
+        cmp = (Number(a.sizeBytes) || 0) - (Number(b.sizeBytes) || 0);
+      } else if (sortBy === 'modified') {
+        const ta = a.modifiedAt ? new Date(a.modifiedAt).getTime() : 0;
+        const tb = b.modifiedAt ? new Date(b.modifiedAt).getTime() : 0;
+        cmp = ta - tb;
+      } else if (sortBy === 'kind') {
+        cmp = kindLabel(a.kind).localeCompare(kindLabel(b.kind), 'de', { numeric: true, sensitivity: 'base' });
+      }
+      if (cmp === 0) {
+        cmp = (a.name || '').localeCompare(b.name || '', 'de', { numeric: true, sensitivity: 'base' });
+      }
+      return cmp * dir;
+    });
   }
 
   function renderFilesView() {
@@ -2823,120 +3408,180 @@ import {
       ? state.filesGlobalResults.items || []
       : (listing.items || []).filter((i) => !search || i.name.toLowerCase().includes(search));
 
+    const sorted = sortFilesItems(filtered);
+    state.filesFilteredCache = sorted;
+    const visible = sorted.slice(0, state.filesRenderLimit);
+
+    const countEl = document.getElementById('files-count-info');
+    if (countEl) {
+      countEl.classList.remove('hidden');
+      countEl.textContent = visible.length < sorted.length
+        ? `${formatNumber(visible.length)} / ${formatNumber(sorted.length)} Einträge`
+        : `${formatNumber(sorted.length)} Einträge`;
+    }
+
+    document.querySelectorAll('#view-files [data-files-sort]').forEach((btn) => {
+      const active = btn.dataset.filesSort === (state.filesSortBy || 'name');
+      btn.classList.toggle('active', active);
+      btn.dataset.sortDir = active ? (state.filesSortDir === 'desc' ? '▼' : '▲') : '';
+    });
+    const sortSel = document.getElementById('files-sort-select');
+    if (sortSel) {
+      const val = `${state.filesSortBy || 'name'}:${state.filesSortDir || 'asc'}`;
+      if ([...sortSel.options].some((o) => o.value === val)) {
+        sortSel.value = val;
+      }
+    }
+
+    const loadMoreBar = document.getElementById('files-load-more');
+    const loadMoreText = document.getElementById('files-load-more-text');
+    if (loadMoreBar) {
+      const hasMore = sorted.length > visible.length;
+      loadMoreBar.classList.toggle('hidden', !hasMore);
+      if (hasMore && loadMoreText) {
+        loadMoreText.textContent = `Angezeigt: ${formatNumber(visible.length)} von ${formatNumber(sorted.length)} Einträgen`;
+      }
+    }
+
+    const showCheckboxes = isGlobalMode || listing.currentPath !== '/';
+    const selectAllEl = document.getElementById('files-select-all');
+    if (selectAllEl) {
+      selectAllEl.checked = showCheckboxes && sorted.length > 0 && sorted.every((i) => state.selectedFiles.has(i.path));
+    }
+
     const listContainer = document.getElementById('files-list-container');
     const gridContainer = document.getElementById('files-grid-container');
-    listContainer.classList.toggle('hidden', state.filesViewMode !== 'list');
-    gridContainer.classList.toggle('hidden', state.filesViewMode !== 'grid');
+    const isListMode = state.filesViewMode !== 'grid';
+    listContainer.classList.toggle('hidden', !isListMode);
+    gridContainer.classList.toggle('hidden', isListMode);
 
     const tbody = document.getElementById('files-tbody');
-    const rows = [];
-    if (!isGlobalMode && listing.parentPath !== null) {
-      const dropParentAttr = listing.parentPath !== '/' ? `data-drop-dir="${escapeHtml(listing.parentPath)}"` : '';
-      rows.push(`<tr ${dropParentAttr}><td></td><td colspan="5"><button class="file-entry-btn mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</button></td></tr>`);
-    }
+    if (isListMode) {
+      gridContainer.innerHTML = '';
+      const rows = [];
+      if (!isGlobalMode && listing.parentPath !== null) {
+        const dropParentAttr = listing.parentPath !== '/' ? `data-drop-dir="${escapeHtml(listing.parentPath)}"` : '';
+        rows.push(`<tr ${dropParentAttr}><td></td><td colspan="5"><button class="file-entry-btn mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</button></td></tr>`);
+      }
 
-    if (filtered.length === 0) {
-      rows.push(`<tr><td colspan="6" class="muted-text">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</td></tr>`);
+      if (visible.length === 0) {
+        rows.push(`<tr><td colspan="6" class="muted-text">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</td></tr>`);
+      } else {
+        visible.forEach((item) => {
+          const isPreviewable = item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' || item.kind === 'pdf';
+          const isText = item.kind === 'text';
+          const isArchive = item.kind === 'archive' && (item.name.endsWith('.zip') || item.name.endsWith('.tar.gz') || item.name.endsWith('.tgz') || item.name.endsWith('.tar'));
+          const modStr = item.modifiedAt ? new Date(item.modifiedAt).toLocaleString('de-DE') : '—';
+          const dlUrl = item.isDirectory
+            ? `/api/files/zip?path=${encodeURIComponent(item.path)}`
+            : `/api/files/raw?path=${encodeURIComponent(item.path)}&download=1`;
+          const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
+          const showCheckbox = isGlobalMode || listing.currentPath !== '/';
+          const shareBtn = showCheckbox
+            ? `<button class="btn-secondary btn-sm" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Teilen</button>`
+            : '';
+
+          const actionBtns = item.isDirectory
+            ? `<button class="btn-secondary btn-sm" data-open-dir="${escapeHtml(item.path)}">Öffnen</button>
+               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">ZIP laden</a>
+               ${shareBtn}`
+            : `${isPreviewable ? `<button class="btn-secondary btn-sm" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>` : ''}
+               ${isText ? `<button class="btn-secondary btn-sm" data-edit-text="${escapeHtml(item.path)}">Editor</button>` : ''}
+               ${isArchive && canWrite ? `<button class="btn-secondary btn-sm" data-extract-file="${escapeHtml(item.path)}">Entpacken</button>` : ''}
+               <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">Download</a>
+               ${shareBtn}`;
+
+          const writeBtns = canWrite
+            ? `<button class="btn-secondary btn-sm" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
+               <button class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>
+               <button class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`
+            : '';
+
+          const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
+          const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
+
+          rows.push(`
+            <tr ${dragAttr} ${dropAttr}>
+              <td>${showCheckbox ? `<input type="checkbox" class="file-select-cb" data-file-path="${escapeHtml(item.path)}" ${checked} />` : ''}</td>
+              <td>
+                <button class="file-entry-btn" ${item.isDirectory ? `data-open-dir="${escapeHtml(item.path)}"` : isText ? `data-edit-text="${escapeHtml(item.path)}"` : `data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}"`}>
+                  <span>${fileIconEmoji(item)}</span>
+                  <span>${escapeHtml(item.name)}</span>
+                </button>
+                ${isGlobalMode && item.parentDir ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted);padding-left:24px;">${escapeHtml(item.parentDir)}</div>` : ''}
+              </td>
+              <td><span class="tag">${escapeHtml(kindLabel(item.kind))}</span></td>
+              <td class="num mono">${item.isDirectory ? '—' : formatBytesDecimal(item.sizeBytes)}</td>
+              <td class="mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(modStr)}</td>
+              <td class="num">
+                <div class="table-actions-row">
+                  ${actionBtns}
+                  ${writeBtns}
+                </div>
+              </td>
+            </tr>
+          `);
+        });
+      }
+      tbody.innerHTML = rows.join('');
     } else {
-      filtered.forEach((item) => {
-        const isPreviewable = item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' || item.kind === 'pdf';
-        const isText = item.kind === 'text';
-        const isArchive = item.kind === 'archive' && (item.name.endsWith('.zip') || item.name.endsWith('.tar.gz') || item.name.endsWith('.tgz') || item.name.endsWith('.tar'));
-        const modStr = item.modifiedAt ? new Date(item.modifiedAt).toLocaleString('de-DE') : '—';
-        const dlUrl = item.isDirectory
-          ? `/api/files/zip?path=${encodeURIComponent(item.path)}`
-          : `/api/files/raw?path=${encodeURIComponent(item.path)}&download=1`;
-        const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
-        const showCheckbox = isGlobalMode || listing.currentPath !== '/';
-        const shareBtn = showCheckbox
-          ? `<button class="btn-secondary btn-sm" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Teilen</button>`
-          : '';
-
-        const actionBtns = item.isDirectory
-          ? `<button class="btn-secondary btn-sm" data-open-dir="${escapeHtml(item.path)}">Öffnen</button>
-             <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">ZIP laden</a>
-             ${shareBtn}`
-          : `${isPreviewable ? `<button class="btn-secondary btn-sm" data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}">Ansehen</button>` : ''}
-             ${isText ? `<button class="btn-secondary btn-sm" data-edit-text="${escapeHtml(item.path)}">Editor</button>` : ''}
-             ${isArchive && canWrite ? `<button class="btn-secondary btn-sm" data-extract-file="${escapeHtml(item.path)}">Entpacken</button>` : ''}
-             <a class="btn-secondary btn-sm" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;">Download</a>
-             ${shareBtn}`;
-
-        const writeBtns = canWrite
-          ? `<button class="btn-secondary btn-sm" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
-             <button class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>
-             <button class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`
-          : '';
-
-        const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
-        const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
-
-        rows.push(`
-          <tr ${dragAttr} ${dropAttr}>
-            <td>${showCheckbox ? `<input type="checkbox" class="file-select-cb" data-file-path="${escapeHtml(item.path)}" ${checked} />` : ''}</td>
-            <td>
-              <button class="file-entry-btn" ${item.isDirectory ? `data-open-dir="${escapeHtml(item.path)}"` : isText ? `data-edit-text="${escapeHtml(item.path)}"` : `data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}"`}>
-                <span>${fileIconEmoji(item)}</span>
-                <span>${escapeHtml(item.name)}</span>
-              </button>
-              ${isGlobalMode && item.parentDir ? `<div class="mono" style="font-size:10.5px;color:var(--text-muted);padding-left:24px;">${escapeHtml(item.parentDir)}</div>` : ''}
-            </td>
-            <td><span class="tag">${escapeHtml(kindLabel(item.kind))}</span></td>
-            <td class="num mono">${item.isDirectory ? '—' : formatBytesDecimal(item.sizeBytes)}</td>
-            <td class="mono" style="font-size:11.5px;color:var(--text-muted);">${escapeHtml(modStr)}</td>
-            <td class="num">
-              <div class="table-actions-row">
-                ${actionBtns}
-                ${writeBtns}
-              </div>
-            </td>
-          </tr>
-        `);
-      });
-    }
-    tbody.innerHTML = rows.join('');
-
-    // Grid View (with cached /api/files/thumb thumbnails, fallback handling & quick Share/Move/Download/Trash buttons)
-    gridContainer.innerHTML = filtered
-      .map((item) => {
-        const rawUrl = `/api/files/raw?path=${encodeURIComponent(item.path)}`;
-        const thumbUrl = `/api/files/thumb?path=${encodeURIComponent(item.path)}`;
-        const dlUrl = item.isDirectory
-          ? `/api/files/zip?path=${encodeURIComponent(item.path)}`
-          : `/api/files/raw?path=${encodeURIComponent(item.path)}&download=1`;
-        const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
-        const showCheckbox = isGlobalMode || listing.currentPath !== '/';
-        const thumb = item.isDirectory
-          ? svgIcon('folder')
-          : item.kind === 'image' || item.kind === 'video'
-          ? `<img src="${escapeHtml(thumbUrl)}" data-thumb-kind="${escapeHtml(item.kind)}" data-fallback-src="${item.kind === 'image' ? escapeHtml(rawUrl) : ''}" loading="lazy" alt="${escapeHtml(item.name)}" />`
-          : fileIconEmoji(item);
-        const attr = item.isDirectory
-          ? `data-open-dir="${escapeHtml(item.path)}"`
-          : item.kind === 'text'
-          ? `data-edit-text="${escapeHtml(item.path)}"`
-          : `data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}"`;
-        const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
-        const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
-
-        return `
-          <div class="file-grid-card" ${dragAttr} ${dropAttr}>
-            <div class="file-grid-top">
-              ${showCheckbox ? `<input type="checkbox" class="file-select-cb" data-file-path="${escapeHtml(item.path)}" ${checked} />` : '<span></span>'}
-              <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${item.isDirectory ? 'Ordner' : formatBytesDecimal(item.sizeBytes)}</span>
-            </div>
-            <div class="file-thumb-box" ${attr}>${thumb}</div>
-            <div class="file-grid-name" ${attr} title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
-            <div class="file-grid-actions">
-              <a class="btn-secondary btn-xs" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;" title="${item.isDirectory ? 'Als ZIP herunterladen' : 'Herunterladen'}">${item.isDirectory ? 'ZIP' : 'Laden'}</a>
-              ${showCheckbox ? `<button type="button" class="btn-secondary btn-xs" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}" title="Freigabe-Link erstellen">Teilen</button>` : ''}
-              ${canWrite ? `<button type="button" class="btn-secondary btn-xs" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
-              <button type="button" class="btn-danger-ghost btn-xs" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">${svgIcon('trash')}</button>` : ''}
-            </div>
+      tbody.innerHTML = '';
+      const cards = [];
+      if (!isGlobalMode && listing.parentPath !== null) {
+        const dropParentAttr = listing.parentPath !== '/' ? `data-drop-dir="${escapeHtml(listing.parentPath)}"` : '';
+        cards.push(`
+          <div class="file-grid-card is-parent" ${dropParentAttr} data-open-dir="${escapeHtml(listing.parentPath)}">
+            <div class="file-grid-top"><span></span><span class="mono" style="font-size:10.5px;color:var(--text-muted);">Zurück</span></div>
+            <div class="file-thumb-box" data-open-dir="${escapeHtml(listing.parentPath)}">${svgIcon('folder')}</div>
+            <div class="file-grid-name mono" data-open-dir="${escapeHtml(listing.parentPath)}">.. (Ebene nach oben)</div>
           </div>
-        `;
-      })
-      .join('');
+        `);
+      }
+
+      if (visible.length === 0) {
+        cards.push(`<p class="muted-text" style="grid-column:1/-1;padding:12px;">${isGlobalMode ? 'Keine passenden Dateien auf den Laufwerken gefunden.' : 'Dieser Ordner ist leer.'}</p>`);
+      } else {
+        visible.forEach((item) => {
+          const rawUrl = `/api/files/raw?path=${encodeURIComponent(item.path)}`;
+          const thumbUrl = `/api/files/thumb?path=${encodeURIComponent(item.path)}`;
+          const dlUrl = item.isDirectory
+            ? `/api/files/zip?path=${encodeURIComponent(item.path)}`
+            : `/api/files/raw?path=${encodeURIComponent(item.path)}&download=1`;
+          const checked = state.selectedFiles.has(item.path) ? 'checked' : '';
+          const showCheckbox = isGlobalMode || listing.currentPath !== '/';
+          const thumb = item.isDirectory
+            ? svgIcon('folder')
+            : item.kind === 'image' || item.kind === 'video'
+            ? `<img src="${escapeHtml(thumbUrl)}" data-thumb-kind="${escapeHtml(item.kind)}" data-fallback-src="${item.kind === 'image' ? escapeHtml(rawUrl) : ''}" loading="lazy" decoding="async" alt="${escapeHtml(item.name)}" />`
+            : fileIconEmoji(item);
+          const attr = item.isDirectory
+            ? `data-open-dir="${escapeHtml(item.path)}"`
+            : item.kind === 'text'
+            ? `data-edit-text="${escapeHtml(item.path)}"`
+            : `data-preview-file="${escapeHtml(item.path)}" data-preview-kind="${escapeHtml(item.kind)}" data-preview-name="${escapeHtml(item.name)}"`;
+          const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
+          const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
+
+          cards.push(`
+            <div class="file-grid-card" ${dragAttr} ${dropAttr}>
+              <div class="file-grid-top">
+                ${showCheckbox ? `<input type="checkbox" class="file-select-cb" data-file-path="${escapeHtml(item.path)}" ${checked} />` : '<span></span>'}
+                <span class="mono" style="font-size:10.5px;color:var(--text-muted);">${item.isDirectory ? 'Ordner' : formatBytesDecimal(item.sizeBytes)}</span>
+              </div>
+              <div class="file-thumb-box" ${attr}>${thumb}</div>
+              <div class="file-grid-name" ${attr} title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+              <div class="file-grid-actions">
+                <a class="btn-secondary btn-xs" href="${escapeHtml(dlUrl)}" download style="text-decoration:none;" title="${item.isDirectory ? 'Als ZIP herunterladen' : 'Herunterladen'}">${item.isDirectory ? 'ZIP' : 'Laden'}</a>
+                ${showCheckbox ? `<button type="button" class="btn-secondary btn-xs" data-share-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}" title="Freigabe-Link erstellen">Teilen</button>` : ''}
+                ${canWrite ? `<button type="button" class="btn-secondary btn-xs" data-move-single="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Verschieben</button>
+                <button type="button" class="btn-danger-ghost btn-xs" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">${svgIcon('trash')}</button>` : ''}
+              </div>
+            </div>
+          `);
+        });
+      }
+      gridContainer.innerHTML = cards.join('');
+    }
   }
 
   async function loadCopyMoveDirs(targetPath) {
@@ -4038,7 +4683,7 @@ import {
     if (procBody && !document.getElementById('host-tm-search')) {
       const procs = data.processes || [];
       procBody.innerHTML = procs.length === 0
-        ? `<tr><td colspan="5" class="muted-text">Keine Host-Prozesse lesbar.</td></tr>`
+        ? `<tr><td colspan="8" class="muted-text">Keine Host-Prozesse lesbar.</td></tr>`
         : procs
             .map((p) => `
               <tr>
@@ -4839,6 +5484,7 @@ import {
     document.querySelectorAll('[data-chart-range]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.chartRangeSec = Number(btn.dataset.chartRange) || 60;
+        state.telemetryHoverX = null;
         document.querySelectorAll('[data-chart-range]').forEach((b) => b.classList.toggle('active', b === btn));
         if (state.chartRangeSec > 900) {
           loadTelemetryHistory(state.chartRangeSec);
@@ -4848,19 +5494,56 @@ import {
       });
     });
 
+    document.getElementById('btn-open-longterm')?.addEventListener('click', () => {
+      switchView('host');
+      activateSubTab('host', 'longterm');
+    });
+
+    document.querySelectorAll('[data-longterm-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.longtermRangeSec = Number(btn.dataset.longtermRange) || 86400;
+        state.longtermHoverX = null;
+        document.querySelectorAll('[data-longterm-range]').forEach((b) => b.classList.toggle('active', b === btn));
+        loadLongtermTelemetry();
+      });
+    });
+    document.querySelectorAll('[data-longterm-metric]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.longtermMetric = btn.dataset.longtermMetric || 'compute';
+        state.longtermHoverX = null;
+        document.querySelectorAll('[data-longterm-metric]').forEach((b) => b.classList.toggle('active', b === btn));
+        drawLongtermChart();
+      });
+    });
+    document.getElementById('btn-longterm-refresh')?.addEventListener('click', loadLongtermTelemetry);
+    document.getElementById('btn-longterm-csv')?.addEventListener('click', exportLongtermCsv);
+    document.querySelectorAll('#host-longterm-card [data-lt-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.ltSort;
+        if (!key) return;
+        if (state.longtermSortBy === key) {
+          state.longtermSortDir = state.longtermSortDir === 'desc' ? 'asc' : 'desc';
+        } else {
+          state.longtermSortBy = key;
+          state.longtermSortDir = 'desc';
+        }
+        renderLongtermView();
+      });
+    });
+
     // Docker Filters
     document.querySelectorAll('[data-docker-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.dockerFilter = btn.dataset.dockerFilter;
         document.querySelectorAll('[data-docker-filter]').forEach((b) => b.classList.toggle('active', b === btn));
-        if (state.snapshot) renderDockerTables(state.snapshot.docker);
+        if (state.snapshot) renderDockerTables(state.snapshot.docker, true);
       });
     });
     document.getElementById('overview-docker-search').addEventListener('input', () => {
       if (state.snapshot) renderDockerTables(state.snapshot.docker);
     });
     document.getElementById('docker-full-search').addEventListener('input', () => {
-      if (state.snapshot) renderDockerTables(state.snapshot.docker);
+      if (state.snapshot) renderDockerTables(state.snapshot.docker, true);
     });
     document.getElementById('btn-rescan-media').addEventListener('click', triggerMediaRescan);
 
@@ -4920,17 +5603,69 @@ import {
         clearTimeout(state.filesGlobalSearchTimer);
         state.filesGlobalSearchTimer = null;
       }
+      if (state.filesLocalSearchTimer) {
+        clearTimeout(state.filesLocalSearchTimer);
+        state.filesLocalSearchTimer = null;
+      }
       if (state.filesSearchScope === 'global' && !state.filesTrashMode) {
         if (!val.trim()) {
           state.filesGlobalResults = null;
+          state.filesRenderLimit = 100;
           renderFilesView();
           return;
         }
         state.filesGlobalSearchTimer = setTimeout(() => runGlobalFilesSearch(val), 220);
       } else {
-        renderFilesView();
+        state.filesLocalSearchTimer = setTimeout(() => {
+          state.filesRenderLimit = 100;
+          renderFilesView();
+        }, 120);
       }
     });
+    document.getElementById('files-sort-select')?.addEventListener('change', (e) => {
+      const [col, dir] = String(e.target.value || 'name:asc').split(':');
+      state.filesSortBy = col || 'name';
+      state.filesSortDir = dir === 'desc' ? 'desc' : 'asc';
+      state.filesRenderLimit = 100;
+      renderFilesView();
+    });
+    document.querySelectorAll('#view-files [data-files-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const col = btn.dataset.filesSort;
+        if (!col) return;
+        if (state.filesSortBy === col) {
+          state.filesSortDir = state.filesSortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          state.filesSortBy = col;
+          state.filesSortDir = col === 'size' || col === 'modified' ? 'desc' : 'asc';
+        }
+        state.filesRenderLimit = 100;
+        renderFilesView();
+      });
+    });
+    document.getElementById('btn-files-load-more')?.addEventListener('click', () => {
+      state.filesRenderLimit += 100;
+      renderFilesView();
+    });
+    document.getElementById('btn-files-load-all')?.addEventListener('click', () => {
+      state.filesRenderLimit = Math.max(state.filesRenderLimit, (state.filesFilteredCache || []).length + 100);
+      renderFilesView();
+    });
+    const loadMoreSentinel = document.getElementById('files-load-more');
+    if (loadMoreSentinel && 'IntersectionObserver' in window) {
+      const filesLoadObs = new IntersectionObserver(
+        (entries) => {
+          if (!entries.some((ent) => ent.isIntersecting)) return;
+          if (state.filesTrashMode || state.activeView !== 'files') return;
+          if ((state.filesFilteredCache || []).length > state.filesRenderLimit) {
+            state.filesRenderLimit += 100;
+            renderFilesView();
+          }
+        },
+        { rootMargin: '200px' }
+      );
+      filesLoadObs.observe(loadMoreSentinel);
+    }
     document.getElementById('files-grid-container').addEventListener(
       'error',
       (e) => {
@@ -5042,10 +5777,7 @@ import {
     };
     filesSection.addEventListener('dragstart', (e) => {
       const dragEl = e.target.closest('[data-drag-path]');
-      if (!dragEl || e.target.closest('input, button, a')) {
-        if (!dragEl) return;
-      }
-      if (!dragEl) return;
+      if (!dragEl || e.target.closest('input, button, a')) return;
       const draggedPath = dragEl.dataset.dragPath;
       const sources = state.selectedFiles.has(draggedPath) && state.selectedFiles.size > 1
         ? [...state.selectedFiles]
@@ -5125,10 +5857,12 @@ import {
 
     // Select All & Bulk Actions
     document.getElementById('files-select-all').addEventListener('change', (e) => {
-      const items = state.filesListing?.items || [];
+      const items = state.filesFilteredCache || state.filesListing?.items || [];
       if (e.target.checked) items.forEach((i) => state.selectedFiles.add(i.path));
       else state.selectedFiles.clear();
-      renderFilesView();
+      document.querySelectorAll('#view-files .file-select-cb').forEach((cb) => {
+        cb.checked = e.target.checked && state.selectedFiles.has(cb.dataset.filePath);
+      });
       updateBulkBar();
     });
 
@@ -7193,19 +7927,48 @@ import {
       }
     });
 
-    // Docker Auto-Update (Per-Container Policy & Schedule)
-    document.getElementById('docker-full-tbody')?.addEventListener('change', async (e) => {
+    // Docker Auto-Update (Per-Container Policy & Schedule) & SSE Menu/Select Flush
+    const dockerFullTbody = document.getElementById('docker-full-tbody');
+    const flushPendingDockerTable = () => {
+      if (!state.dockerTableUpdatePending || !state.snapshot?.docker || !dockerFullTbody) return;
+      const busy = Boolean(
+        dockerFullTbody.querySelector('details.table-action-menu[open]') ||
+        (document.activeElement && dockerFullTbody.contains(document.activeElement) && document.activeElement.tagName === 'SELECT')
+      );
+      if (!busy) {
+        renderDockerTables(state.snapshot.docker);
+      }
+    };
+    dockerFullTbody?.addEventListener(
+      'toggle',
+      (e) => {
+        if (e.target && e.target.matches?.('details.table-action-menu') && !e.target.open) {
+          setTimeout(flushPendingDockerTable, 0);
+        }
+      },
+      true
+    );
+    dockerFullTbody?.addEventListener('focusout', (e) => {
+      if (e.target && e.target.tagName === 'SELECT') {
+        setTimeout(flushPendingDockerTable, 0);
+      }
+    });
+    dockerFullTbody?.addEventListener('change', async (e) => {
       const sel = e.target.closest('[data-autoupdate-policy]');
       if (!sel) return;
       const name = sel.dataset.autoupdatePolicy;
       const policy = sel.value;
-      const res = await fetch('/api/docker/autoupdate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ policies: { [name]: policy } })
-      });
-      if (res.ok) {
-        state.autoUpdateConfig = await res.json();
+      try {
+        const res = await fetch('/api/docker/autoupdate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ policies: { [name]: policy } })
+        });
+        if (res.ok) {
+          state.autoUpdateConfig = await res.json();
+        }
+      } finally {
+        setTimeout(flushPendingDockerTable, 0);
       }
     });
 
@@ -7292,7 +8055,11 @@ import {
       document.getElementById('auth-overlay').classList.remove('hidden');
     });
 
-    window.addEventListener('resize', drawTelemetryChart);
+    window.addEventListener('resize', () => {
+      drawTelemetryChart();
+      if (state.activeView === 'host') drawLongtermChart();
+      if (state.activeView === 'storage') drawStorageHistoryChart();
+    });
 
     document.getElementById('btn-quick-speedtest')?.addEventListener('click', () => {
       switchView('host');
@@ -8497,6 +9264,21 @@ import {
         if (state.telemetryHoverX !== null) {
           state.telemetryHoverX = null;
           drawTelemetryChart();
+        }
+      });
+    }
+
+    const longtermCanvas = document.getElementById('longterm-canvas');
+    if (longtermCanvas) {
+      longtermCanvas.addEventListener('pointermove', (e) => {
+        const rect = longtermCanvas.getBoundingClientRect();
+        state.longtermHoverX = e.clientX - rect.left;
+        drawLongtermChart();
+      });
+      longtermCanvas.addEventListener('pointerleave', () => {
+        if (state.longtermHoverX !== null) {
+          state.longtermHoverX = null;
+          drawLongtermChart();
         }
       });
     }

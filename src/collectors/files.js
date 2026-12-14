@@ -111,12 +111,43 @@ function classifyFileKind(ext, name = '') {
   return 'other';
 }
 
+const ROOTS_CACHE_TTL_MS = 4000;
+let rootsCache = { key: '', ts: 0, roots: [] };
+
+async function mapWithConcurrency(list, limit, worker) {
+  const results = new Array(list.length);
+  const count = Math.max(1, Math.min(limit, list.length));
+  let idx = 0;
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (idx < list.length) {
+        const cur = idx;
+        idx += 1;
+        results[cur] = await worker(list[cur], cur);
+      }
+    })
+  );
+  return results;
+}
+
 function getAllowedRoots(configMediaPaths = []) {
+  const normalizedMedia = Array.isArray(configMediaPaths) ? configMediaPaths : [];
+  const cacheKey = [
+    process.env.FILE_ROOTS || '',
+    process.env.MEDIA_PATHS || '',
+    process.env.DISK_MOUNTS || '',
+    ...normalizedMedia
+  ].join('|');
+  const now = Date.now();
+  if (rootsCache.key === cacheKey && now - rootsCache.ts < ROOTS_CACHE_TTL_MS) {
+    return rootsCache.roots.slice();
+  }
+
   const envRoots = [
     ...(process.env.FILE_ROOTS || '').split(','),
     ...(process.env.MEDIA_PATHS || '').split(','),
     ...(process.env.DISK_MOUNTS || '').split(','),
-    ...configMediaPaths
+    ...normalizedMedia
   ]
     .map((p) => p.trim())
     .filter(Boolean);
@@ -148,7 +179,9 @@ function getAllowedRoots(configMediaPaths = []) {
     }
   }
 
-  return [...new Set(resolved)];
+  const unique = [...new Set(resolved)];
+  rootsCache = { key: cacheKey, ts: now, roots: unique };
+  return unique.slice();
 }
 
 function assertAllowedPath(targetPath, roots) {
@@ -234,9 +267,7 @@ async function listLiveDirectory(requestedPath, configMediaPaths = []) {
   }
 
   const entries = await fsp.readdir(realDir, { withFileTypes: true });
-  const items = [];
-
-  for (const entry of entries) {
+  const filteredEntries = entries.filter((entry) => {
     if (
       entry.name.startsWith('.') &&
       !entry.name.startsWith('.env') &&
@@ -244,39 +275,31 @@ async function listLiveDirectory(requestedPath, configMediaPaths = []) {
       entry.name !== '.dockerignore' &&
       entry.name !== '.editorconfig'
     ) {
-      continue;
+      return false;
     }
-    if (entry.name === 'lost+found' || entry.name === '@eaDir') continue;
+    return entry.name !== 'lost+found' && entry.name !== '@eaDir';
+  });
+
+  const mapped = await mapWithConcurrency(filteredEntries, 32, async (entry) => {
     const fullPath = path.join(realDir, entry.name);
     try {
       const st = await fsp.stat(fullPath);
       const isDir = st.isDirectory();
       const ext = isDir ? '' : path.extname(entry.name).toLowerCase();
-      let kind = isDir ? 'folder' : classifyFileKind(ext, entry.name);
-      if (!isDir && kind === 'other' && !ext && st.size > 0 && st.size <= 2 * 1024 * 1024) {
-        try {
-          const fh = await fsp.open(fullPath, 'r');
-          const probe = Buffer.alloc(Math.min(512, st.size));
-          await fh.read(probe, 0, probe.length, 0);
-          await fh.close();
-          if (!probe.includes(0)) kind = 'text';
-        } catch {
-          // ignore probe errors
-        }
-      }
-      items.push({
+      return {
         name: entry.name,
         path: fullPath,
         isDirectory: isDir,
-        kind,
+        kind: isDir ? 'folder' : classifyFileKind(ext, entry.name),
         sizeBytes: isDir ? 0 : st.size,
         modifiedAt: st.mtime.toISOString(),
         ext
-      });
+      };
     } catch {
-      // ignore
+      return null;
     }
-  }
+  });
+  const items = mapped.filter(Boolean);
 
   items.sort((a, b) => {
     if (a.isDirectory && !b.isDirectory) return -1;
@@ -511,11 +534,20 @@ async function listDirectoriesOnly(requestedPath = '/', configMediaPaths = []) {
   const entries = await fsp.readdir(realDir, { withFileTypes: true });
   const dirs = [];
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
     if (entry.name.startsWith('.') || entry.name === 'lost+found' || entry.name === '@eaDir') continue;
+    const fullPath = path.join(realDir, entry.name);
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        isDir = (await fsp.stat(fullPath)).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (!isDir) continue;
     dirs.push({
       name: entry.name,
-      path: path.join(realDir, entry.name)
+      path: fullPath
     });
   }
   dirs.sort((a, b) => a.name.localeCompare(b.name, 'de', { numeric: true }));
@@ -1000,6 +1032,53 @@ function sendFallbackSvgThumb(res, label = 'VIDEO') {
   res.end(buf);
 }
 
+const MAX_CONCURRENT_THUMBS = 2;
+let activeThumbJobs = 0;
+const thumbWaitQueue = [];
+const inFlightThumbs = new Map();
+
+async function withThumbSemaphore(fn) {
+  if (activeThumbJobs >= MAX_CONCURRENT_THUMBS) {
+    await new Promise((resolve) => thumbWaitQueue.push(resolve));
+  }
+  activeThumbJobs += 1;
+  try {
+    return await fn();
+  } finally {
+    activeThumbJobs -= 1;
+    const next = thumbWaitQueue.shift();
+    if (next) next();
+  }
+}
+
+async function ensureThumbnailGenerated(thumbPath, args) {
+  if (fs.existsSync(thumbPath)) return true;
+  let pending = inFlightThumbs.get(thumbPath);
+  if (!pending) {
+    pending = withThumbSemaphore(async () => {
+      if (fs.existsSync(thumbPath)) return true;
+      const tmpThumb = `${thumbPath}.${process.pid}.${Date.now()}.jpg`;
+      const tmpArgs = args.slice(0, -1).concat(tmpThumb);
+      try {
+        await execFileAsync('ffmpeg', tmpArgs, { timeout: 12000 });
+        await fsp.rename(tmpThumb, thumbPath);
+        return true;
+      } catch {
+        try {
+          await fsp.rm(tmpThumb, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+        return false;
+      }
+    }).finally(() => {
+      inFlightThumbs.delete(thumbPath);
+    });
+    inFlightThumbs.set(thumbPath, pending);
+  }
+  return await pending;
+}
+
 async function streamThumbnail(req, res, requestedPath, configMediaPaths = []) {
   const roots = getAllowedRoots(configMediaPaths);
   const realFile = assertAllowedPath(requestedPath, roots);
@@ -1029,15 +1108,25 @@ async function streamThumbnail(req, res, requestedPath, configMediaPaths = []) {
   const thumbDir = path.join(DATA_DIR, 'thumbs');
   await fsp.mkdir(thumbDir, { recursive: true });
   const hash = crypto.createHash('sha256').update(`${realFile}:${st.size}:${Math.floor(st.mtimeMs)}`).digest('hex').slice(0, 32);
+  const etag = `"${hash}"`;
   const thumbPath = path.join(thumbDir, `${hash}.jpg`);
+
+  if (req.headers['if-none-match'] === etag && fs.existsSync(thumbPath)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': 'public, max-age=604800, immutable',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end();
+    return;
+  }
 
   if (!fs.existsSync(thumbPath)) {
     const args = isVideo
       ? ['-y', '-hide_banner', '-loglevel', 'error', '-ss', '2', '-i', realFile, '-vf', 'scale=320:-2', '-frames:v', '1', '-q:v', '5', thumbPath]
       : ['-y', '-hide_banner', '-loglevel', 'error', '-i', realFile, '-vf', 'scale=320:-2', '-frames:v', '1', '-q:v', '5', thumbPath];
-    try {
-      await execFileAsync('ffmpeg', args, { timeout: 12000 });
-    } catch {
+    const ok = await ensureThumbnailGenerated(thumbPath, args);
+    if (!ok) {
       if (isImage) {
         return await streamLiveFile(req, res, realFile, configMediaPaths, { inline: true });
       }
@@ -1055,7 +1144,8 @@ async function streamThumbnail(req, res, requestedPath, configMediaPaths = []) {
     res.writeHead(200, {
       'Content-Type': 'image/jpeg',
       'Content-Length': tStat.size,
-      'Cache-Control': 'public, max-age=86400',
+      ETag: etag,
+      'Cache-Control': 'public, max-age=604800, immutable',
       'X-Content-Type-Options': 'nosniff'
     });
     pipeReadStream(fs.createReadStream(thumbPath), res);

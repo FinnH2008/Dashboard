@@ -3971,27 +3971,27 @@ table:has(> #docker-full-tbody) td {
 }
 
 @media (max-width: 680px) {
-  table:has(> #trash-tbody) thead,
-  table:has(> #shares-tbody) thead {
+  table:has(> #files-trash-tbody) thead,
+  table:has(> #shares-list-tbody) thead {
     display: none;
   }
-  table:has(> #trash-tbody),
-  table:has(> #shares-tbody),
-  #trash-tbody,
-  #shares-tbody {
+  table:has(> #files-trash-tbody),
+  table:has(> #shares-list-tbody),
+  #files-trash-tbody,
+  #shares-list-tbody {
     display: block;
     width: 100%;
   }
-  #trash-tbody tr,
-  #shares-tbody tr {
+  #files-trash-tbody tr,
+  #shares-list-tbody tr {
     display: flex;
     flex-direction: column;
     gap: 5px;
     padding: 10px 2px;
     border-bottom: 1px solid var(--border);
   }
-  #trash-tbody td,
-  #shares-tbody td {
+  #files-trash-tbody td,
+  #shares-list-tbody td {
     display: block;
     border: 0;
     padding: 0;
@@ -3999,8 +3999,8 @@ table:has(> #docker-full-tbody) td {
     min-width: 0;
     word-break: break-word;
   }
-  #trash-tbody .table-actions-row,
-  #shares-tbody .table-actions-row {
+  #files-trash-tbody .table-actions-row,
+  #shares-list-tbody .table-actions-row {
     flex-wrap: wrap;
     justify-content: flex-start;
     gap: 6px;
@@ -4036,23 +4036,19 @@ table:has(> #docker-full-tbody) td {
     font-size: 10.5px;
     padding: 2px 6px;
   }
-  /* Übrige Tabellen (SMB, Portainer, Audit) auf Handy sauber als Karten oder ohne Überlauf */
+  /* Übrige Tabellen (SMB, Audit) auf Handy sauber als Karten oder ohne Überlauf */
   table:has(> #smb-shares-tbody) thead,
-  table:has(> #portainer-stacks-tbody) thead,
   table:has(> #audit-log-tbody) thead {
     display: none;
   }
   table:has(> #smb-shares-tbody),
-  table:has(> #portainer-stacks-tbody),
   table:has(> #audit-log-tbody),
   #smb-shares-tbody,
-  #portainer-stacks-tbody,
   #audit-log-tbody {
     display: block;
     width: 100%;
   }
   #smb-shares-tbody tr,
-  #portainer-stacks-tbody tr,
   #audit-log-tbody tr {
     display: flex;
     flex-direction: column;
@@ -4061,7 +4057,6 @@ table:has(> #docker-full-tbody) td {
     border-bottom: 1px solid var(--border);
   }
   #smb-shares-tbody td,
-  #portainer-stacks-tbody td,
   #audit-log-tbody td {
     display: block;
     border: 0;
@@ -4976,6 +4971,216 @@ table:has(> #docker-full-tbody) td {
 
   #view-overview .kpi-value {
     font-size: 24px;
+  }
+}
+
+/* ==================== Langzeit-Daten, Speicher-Trend & File-Explorer ==================== */
+.longterm-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.longterm-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.longterm-kpi-label {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.longterm-kpi-val {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.longterm-kpi-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.files-main .table-actions-row {
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.files-main .table-actions-row .btn-sm {
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.storage-growth-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.storage-growth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.storage-growth-chip strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.storage-growth-chip.is-up strong {
+  color: var(--accent-red);
+}
+
+.storage-growth-chip.is-down strong {
+  color: var(--accent-emerald);
+}
+
+.files-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.files-sort-btn {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.files-sort-btn:hover,
+.files-sort-btn.active,
+[data-lt-sort].active {
+  color: var(--accent-primary);
+}
+
+.files-sort-btn::after,
+[data-lt-sort]::after {
+  content: ' ' attr(data-sort-dir);
+  opacity: 0.8;
+  font-size: 10px;
+}
+
+.file-grid-card.is-parent {
+  border-style: dashed;
+  cursor: pointer;
+}
+
+.file-grid-card.is-parent:hover {
+  border-color: var(--accent-primary);
+}
+
+@media (max-width: 680px) {
+  .longterm-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .longterm-kpi-val {
+    font-size: 17px;
+  }
+
+  #host-longterm-card .segmented-sm {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    flex-wrap: nowrap;
+  }
+
+  #host-longterm-card .segmented-sm .seg-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .files-toolbar select {
+    width: 100%;
+    min-height: 40px;
+  }
+
+  table:has(> #longterm-stats-tbody) thead,
+  table:has(> #storage-history-tbody) thead {
+    display: none;
+  }
+
+  table:has(> #longterm-stats-tbody),
+  table:has(> #storage-history-tbody),
+  #longterm-stats-tbody,
+  #storage-history-tbody {
+    display: block;
+    width: 100%;
+  }
+
+  #longterm-stats-tbody tr,
+  #storage-history-tbody tr {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 10px 2px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  #longterm-stats-tbody td,
+  #storage-history-tbody td {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-items: baseline;
+    gap: 4px 8px;
+    border: 0;
+    padding: 0;
+    text-align: right;
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  #longterm-stats-tbody td[data-label]::before,
+  #storage-history-tbody td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 500;
+    text-align: left;
+    flex-shrink: 0;
+    margin-right: auto;
+  }
+
+  #storage-history-tbody td:last-child {
+    flex-direction: column;
+    align-items: flex-start;
+    text-align: left;
   }
 }
 

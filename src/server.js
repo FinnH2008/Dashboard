@@ -136,6 +136,7 @@ const {
   recordTelemetryPoint,
   flushTelemetryHistorySync,
   getTelemetryHistory,
+  getTelemetrySummary,
   getLastSampleAgeMs
 } = require('./store/telemetry');
 const {
@@ -870,6 +871,13 @@ const server = http.createServer(async (req, res) => {
       const limit = Number(url.searchParams.get('limit')) || 300;
       const rangeSec = Number(url.searchParams.get('rangeSec')) || 0;
       return sendJson(res, 200, getTelemetryHistory(limit, rangeSec));
+    }
+
+    if (req.method === 'GET' && pathname === '/api/telemetry/summary') {
+      const rangeSec = Number(url.searchParams.get('rangeSec')) || 86400;
+      const cfg = loadConfig();
+      const kwhPrice = Number(cfg.power?.kwhPriceEur) || 0.32;
+      return sendJson(res, 200, getTelemetrySummary(rangeSec, kwhPrice));
     }
 
     if (req.method === 'GET' && pathname === '/api/snapshot') {
