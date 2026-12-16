@@ -224,6 +224,85 @@ async function statExisting(targetPath) {
   }
 }
 
+const SIZE_CACHE_TTL_MS = 60 * 1000;
+const SIZE_MAX_ENTRIES = 300000;
+const SIZE_MAX_MS = 20000;
+const sizeCache = new Map();
+
+async function getPathSize(requestedPath, configMediaPaths = []) {
+  const roots = getAllowedRoots(configMediaPaths);
+  const real = assertAllowedPath(requestedPath, roots);
+  const st = await fsp.lstat(real).catch((e) => {
+    if (e.code === 'ENOENT') {
+      const err = new Error('Pfad nicht gefunden');
+      err.statusCode = 404;
+      throw err;
+    }
+    throw e;
+  });
+  if (!st.isDirectory()) {
+    return { path: real, isDirectory: false, sizeBytes: st.size, fileCount: 1, dirCount: 0, truncated: false };
+  }
+  const cached = sizeCache.get(real);
+  if (cached && Date.now() - cached.at < SIZE_CACHE_TTL_MS) return cached.value;
+
+  const started = Date.now();
+  let sizeBytes = 0;
+  let fileCount = 0;
+  let dirCount = 0;
+  let entries = 0;
+  let truncated = false;
+  const queue = [real];
+  let active = 0;
+  const processDir = async (dir) => {
+    let names;
+    try {
+      names = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of names) {
+      if (++entries > SIZE_MAX_ENTRIES || Date.now() - started > SIZE_MAX_MS) {
+        truncated = true;
+        return;
+      }
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        dirCount += 1;
+        queue.push(full);
+      } else if (ent.isFile()) {
+        try {
+          sizeBytes += (await fsp.lstat(full)).size;
+          fileCount += 1;
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  const worker = async () => {
+    while (!truncated) {
+      const dir = queue.pop();
+      if (dir) {
+        active += 1;
+        await processDir(dir);
+        active -= 1;
+      } else if (active === 0) {
+        return;
+      } else {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 4 }, worker));
+
+  const value = { path: real, isDirectory: true, sizeBytes, fileCount, dirCount, truncated };
+  sizeCache.set(real, { at: Date.now(), value });
+  if (sizeCache.size > 200) sizeCache.delete(sizeCache.keys().next().value);
+  return value;
+}
+
 async function listLiveDirectory(requestedPath, configMediaPaths = []) {
   const roots = getAllowedRoots(configMediaPaths);
 
@@ -1394,6 +1473,7 @@ async function readImageExif(requestedPath, configMediaPaths = []) {
 }
 
 module.exports = {
+  getPathSize,
   getAllowedRoots,
   assertAllowedPath,
   classifyFileKind,

@@ -3381,7 +3381,52 @@ import {
     });
   }
 
-  function renderFilesView() {
+  function formatSizeGb(bytes) {
+  const n = Number(bytes) || 0;
+  const gb = n / 1e9;
+  if (gb >= 1) return `${gb.toLocaleString('de-DE', { maximumFractionDigits: 2 })} GB`;
+  return formatBytesDecimal(n);
+}
+
+function renderSizeInfoText(info) {
+  if (!info) return 'Größe: Berechne…';
+  if (info.error) return 'Größe: nicht verfügbar';
+  let txt = `Größe: ${info.truncated ? '≥ ' : ''}${formatSizeGb(info.sizeBytes)}`;
+  if (info.isDirectory) txt += ` · ${formatNumber(info.fileCount)} ${info.fileCount === 1 ? "Datei" : "Dateien"}`;
+  return txt;
+}
+
+function fileSizeInfoHtml(item) {
+  const cached = state.fileSizeCache && state.fileSizeCache.get(item.path);
+  const info = item.isDirectory ? cached : { isDirectory: false, sizeBytes: item.sizeBytes };
+  return `<div class="table-action-info mono" data-size-path="${escapeHtml(item.path)}" data-size-dir="${item.isDirectory ? '1' : '0'}">${escapeHtml(renderSizeInfoText(info))}</div>`;
+}
+
+async function loadFolderSizeInto(el) {
+  const p = el.dataset.sizePath;
+  if (!state.fileSizeCache) state.fileSizeCache = new Map();
+  if (state.fileSizeCache.has(p)) {
+    el.textContent = renderSizeInfoText(state.fileSizeCache.get(p));
+    return;
+  }
+  el.textContent = renderSizeInfoText(null);
+  let info;
+  try {
+    const res = await fetch(`/api/files/size?path=${encodeURIComponent(p)}`);
+    info = res.ok ? await res.json() : { error: true };
+  } catch {
+    info = { error: true };
+  }
+  if (!info.error) {
+    state.fileSizeCache.set(p, info);
+    setTimeout(() => state.fileSizeCache.delete(p), 60000);
+  }
+  document.querySelectorAll('.table-action-info[data-size-path]').forEach((n) => {
+    if (n.dataset.sizePath === p) n.textContent = renderSizeInfoText(info);
+  });
+}
+
+function renderFilesView() {
     if (state.filesTrashMode) {
       renderTrashView();
       return;
@@ -3524,9 +3569,7 @@ import {
             secondaryItems.push(`<button class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>`);
             secondaryItems.push(`<button class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`);
           }
-          const moreMenu = secondaryItems.length > 0
-            ? `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${secondaryItems.join('')}</div></details>`
-            : '';
+          const moreMenu = `<details class="table-action-menu"><summary class="btn-secondary btn-sm" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${fileSizeInfoHtml(item)}${secondaryItems.join('')}</div></details>`;
 
           const dragAttr = canWrite ? `draggable="true" data-drag-path="${escapeHtml(item.path)}"` : '';
           const dropAttr = item.isDirectory ? `data-drop-dir="${escapeHtml(item.path)}"` : '';
@@ -3614,9 +3657,7 @@ import {
             gridSecondary.push(`<button type="button" class="btn-secondary btn-sm" data-rename-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Umbenennen</button>`);
             gridSecondary.push(`<button type="button" class="btn-danger-ghost btn-sm" data-delete-file="${escapeHtml(item.path)}" data-file-name="${escapeHtml(item.name)}">Papierkorb</button>`);
           }
-          const gridMore = gridSecondary.length > 0
-            ? `<details class="table-action-menu"><summary class="btn-secondary btn-xs" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${gridSecondary.join('')}</div></details>`
-            : '';
+          const gridMore = `<details class="table-action-menu"><summary class="btn-secondary btn-xs" aria-label="Weitere Aktionen für ${escapeHtml(item.name)}" title="Weitere Aktionen">⋯</summary><div class="table-action-popover">${fileSizeInfoHtml(item)}${gridSecondary.join('')}</div></details>`;
 
           cards.push(`
             <div class="file-grid-card" ${dragAttr} ${dropAttr}>
@@ -8128,6 +8169,8 @@ import {
           const summary = menu.querySelector('summary');
           const rect = (summary || menu).getBoundingClientRect();
           menu.classList.toggle('open-up', rect.bottom > window.innerHeight - 230);
+          const sizeEl = menu.querySelector('.table-action-info[data-size-dir="1"]');
+          if (sizeEl) loadFolderSizeInto(sizeEl);
         } else {
           menu.classList.remove('open-up');
         }

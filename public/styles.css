@@ -4122,6 +4122,15 @@ code {
   flex-direction: column;
   gap: 2px;
 }
+.table-action-info {
+  padding: 6px 10px 7px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  user-select: text;
+}
 .table-action-popover .btn-sm,
 .table-action-popover a.btn-sm {
   width: 100%;

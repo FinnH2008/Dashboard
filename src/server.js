@@ -73,6 +73,7 @@ const { getSmbStatus, applySmbShares } = require('./collectors/smb');
 const {
   listLiveDirectory,
   listDirectoriesOnly,
+  getPathSize,
   streamLiveFile,
   streamVideoTranscode,
   streamThumbnail,
@@ -1004,6 +1005,12 @@ const server = http.createServer(async (req, res) => {
       const cfg = loadConfig();
       const listing = await listLiveDirectory(targetPath, cfg.mediaPaths);
       return sendJson(res, 200, listing);
+    }
+
+    if (req.method === 'GET' && pathname === '/api/files/size') {
+      const targetPath = url.searchParams.get('path') || '';
+      const cfg = loadConfig();
+      return sendJson(res, 200, await getPathSize(targetPath, cfg.mediaPaths));
     }
 
     if (req.method === 'GET' && pathname === '/api/files/dirs') {
